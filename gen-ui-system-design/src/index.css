@@ -1,0 +1,432 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family:
+    Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    sans-serif;
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+button,
+textarea {
+  font: inherit;
+}
+
+.app-shell {
+  width: 100vw;
+  height: 100vh;
+  display: grid;
+  grid-template-columns: 390px 1fr;
+  overflow: hidden;
+}
+
+.chat-panel {
+  height: 100vh;
+  border-right: 1px solid #e2e8f0;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  padding: 18px;
+  gap: 16px;
+}
+
+.brand {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.brand h1 {
+  font-size: 20px;
+  line-height: 1.2;
+  margin: 0;
+}
+
+.brand p {
+  color: #64748b;
+  margin: 6px 0 0;
+  font-size: 14px;
+}
+
+.ghost-button {
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #334155;
+  border-radius: 10px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.ghost-button:hover {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+
+.sample-section {
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  padding: 12px;
+  border-radius: 16px;
+}
+
+.sample-section p {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.sample-list {
+  display: grid;
+  gap: 8px;
+}
+
+.sample-button {
+  text-align: left;
+  border: 1px solid #e2e8f0;
+  background: white;
+  color: #0f172a;
+  padding: 10px;
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.sample-button:hover {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+
+.sample-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.messages {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 4px;
+}
+
+.message {
+  border-radius: 14px;
+  padding: 12px;
+  line-height: 1.45;
+}
+
+.message span {
+  display: block;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.message p {
+  margin: 0;
+  font-size: 14px;
+}
+
+.message.user {
+  background: #2563eb;
+  color: white;
+  align-self: flex-end;
+  max-width: 90%;
+}
+
+.message.assistant {
+  background: #f1f5f9;
+  color: #0f172a;
+  align-self: flex-start;
+  max-width: 95%;
+}
+
+.error-box {
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #991b1b;
+  padding: 10px;
+  border-radius: 12px;
+  font-size: 14px;
+}
+
+.composer {
+  display: grid;
+  gap: 10px;
+}
+
+.composer textarea {
+  width: 100%;
+  resize: none;
+  border: 1px solid #cbd5e1;
+  border-radius: 14px;
+  padding: 12px;
+  outline: none;
+}
+
+.composer textarea:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.composer button {
+  border: 0;
+  background: #0f172a;
+  color: white;
+  padding: 12px;
+  border-radius: 14px;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.composer button:disabled {
+  background: #94a3b8;
+  cursor: not-allowed;
+}
+
+.canvas-panel {
+  height: 100vh;
+  background:
+    radial-gradient(circle at top left, rgba(37, 99, 235, 0.08), transparent 30%),
+    #f8fafc;
+}
+
+.system-node {
+  width: 230px;
+  min-height: 132px;
+  border-radius: 18px;
+  border: 1px solid rgba(148, 163, 184, 0.55);
+  background: linear-gradient(180deg, #ffffff, #f8fafc);
+  box-shadow:
+    0 16px 35px rgba(15, 23, 42, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  padding: 14px;
+  position: relative;
+  overflow: hidden;
+}
+
+.system-node::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-top: 5px solid #64748b;
+  pointer-events: none;
+}
+
+.system-node.selected {
+  border-color: #2563eb;
+  box-shadow:
+    0 0 0 3px rgba(37, 99, 235, 0.16),
+    0 16px 35px rgba(15, 23, 42, 0.14);
+}
+
+.system-node-header {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.node-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  font-size: 20px;
+  font-weight: 800;
+  flex: 0 0 auto;
+}
+
+.system-node-kicker {
+  margin: 0 0 3px;
+  color: #64748b;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 800;
+}
+
+.system-node h3 {
+  margin: 0;
+  color: #0f172a;
+  font-size: 15px;
+  line-height: 1.2;
+}
+
+.system-node-body {
+  margin: 10px 0 0;
+  color: #475569;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.system-node-zone {
+  margin-top: 10px;
+  display: inline-flex;
+  max-width: 100%;
+  border-radius: 999px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  color: #475569;
+  padding: 4px 8px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.system-node-handle {
+  width: 10px;
+  height: 10px;
+  background: #64748b;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 1px rgba(100, 116, 139, 0.2);
+}
+
+.system-node-handle-left {
+  left: -6px;
+}
+
+.system-node-handle-right {
+  right: -6px;
+}
+
+.kind-client::before {
+  border-color: #ec4899;
+}
+
+.kind-edge::before {
+  border-color: #3b82f6;
+}
+
+.kind-cloud::before {
+  border-color: #0ea5e9;
+}
+
+.kind-container::before {
+  border-color: #8b5cf6;
+}
+
+.kind-service::before {
+  border-color: #2563eb;
+}
+
+.kind-database::before {
+  border-color: #f59e0b;
+}
+
+.kind-cache::before {
+  border-color: #22c55e;
+}
+
+.kind-queue::before {
+  border-color: #d946ef;
+}
+
+.kind-worker::before {
+  border-color: #f97316;
+}
+
+.kind-storage::before {
+  border-color: #78716c;
+}
+
+.kind-external::before {
+  border-color: #71717a;
+}
+
+.kind-observability::before {
+  border-color: #14b8a6;
+}
+
+.kind-security::before {
+  border-color: #ef4444;
+}
+
+.kind-client .node-icon {
+  background: #fce7f3;
+}
+
+.kind-edge .node-icon {
+  background: #dbeafe;
+}
+
+.kind-cloud .node-icon {
+  background: #e0f2fe;
+}
+
+.kind-container .node-icon {
+  background: #ede9fe;
+}
+
+.kind-service .node-icon {
+  background: #dbeafe;
+}
+
+.kind-database .node-icon {
+  background: #fef3c7;
+}
+
+.kind-cache .node-icon {
+  background: #dcfce7;
+}
+
+.kind-queue .node-icon {
+  background: #fae8ff;
+}
+
+.kind-worker .node-icon {
+  background: #ffedd5;
+}
+
+.kind-storage .node-icon {
+  background: #f5f5f4;
+}
+
+.kind-external .node-icon {
+  background: #e7e5e4;
+}
+
+.kind-observability .node-icon {
+  background: #ccfbf1;
+}
+
+.kind-security .node-icon {
+  background: #fee2e2;
+}
+
+.react-flow__node {
+  border: none;
+  padding: 0;
+  background: transparent;
+}
+
+.react-flow__edge-text {
+  font-size: 11px;
+  font-weight: 800;
+  fill: #334155;
+}
+
+.react-flow__edge-path {
+  stroke-width: 2.2;
+}
+
+.react-flow__controls {
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.12);
+}
+
+.react-flow__minimap {
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid #e2e8f0;
+}
