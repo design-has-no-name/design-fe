@@ -1,0 +1,25 @@
+# Secrets — never commit real credentials anywhere in this repo.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*credentials*.json
+*service-account*.json
+
+# Dependencies and build output
+node_modules/
+dist/
+dist-ssr/
+build/
+
+# Test artefacts
+playwright-report/
+test-results/
+
+# Local caches
+.DS_Store
+*.log
+__pycache__/
+*.pyc

@@ -31,3 +31,7 @@ __pycache__/
 *.njsproj
 *.sln
 *.sw?
+
+# .env.example is a template with placeholders only — safe to commit,
+# but only if it never contains a real value.
+!.env.example
