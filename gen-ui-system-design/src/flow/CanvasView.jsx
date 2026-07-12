@@ -65,6 +65,21 @@ export default function CanvasView({
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
 
+  // Run-with-tracing state: per-node args drafts and the last captured run.
+  const [runArgsByNode, setRunArgsByNode] = useState({});
+  const [runBusy, setRunBusy] = useState(false);
+  const [lastRun, setLastRun] = useState(null);
+
+  // Live attach (Mode B): a recording session against a running --inspect process.
+  const [inspectUrl, setInspectUrl] = useState(
+    () => localStorage.getItem("function-flow:inspect-url") || "http://127.0.0.1:9229"
+  );
+  const [attach, setAttach] = useState(null); // { sessionId, status, probed, ... }
+  const [attachError, setAttachError] = useState("");
+  const [liveHits, setLiveHits] = useState([]); // newest first
+  const [liveCounts, setLiveCounts] = useState({}); // symbolId -> hit count
+  const liveSourceRef = useRef(null);
+
   const [animIndex, setAnimIndex] = useState(-1);
   const [isPlaying, setIsPlaying] = useState(false);
   const animTimer = useRef(null);
@@ -106,6 +121,10 @@ export default function CanvasView({
     [selectedEdge]
   );
 
+  // The node hit most recently by the live process pulses; every node that has
+  // been hit at all wears its hit count.
+  const latestLiveId = liveHits[0]?.symbolId || null;
+
   const nodes = flat.nodes.map((node) => {
     const data = {
       ...node.data,
@@ -113,6 +132,8 @@ export default function CanvasView({
       __animVisited: animMode && animVisited.has(node.id) && node.id !== animActiveId,
       __animDim: animMode && !animVisited.has(node.id),
       __wireHighlight: wireHighlightIds.has(node.id),
+      __liveHits: liveCounts[node.id] || 0,
+      __liveActive: node.id === latestLiveId,
     };
     const rendered = { ...node, data };
     if (measuredById[node.id]) rendered.measured = measuredById[node.id];
@@ -874,6 +895,267 @@ export default function CanvasView({
     }));
   }
 
+  // ----- Run with tracing -----------------------------------------------------
+
+  function argSkeleton(spec = "", name = "") {
+    const hint = `${spec} ${name}`.toLowerCase();
+    if (/\[\]|array|list/.test(hint)) return [];
+    if (/number|int|float|amount|count|qty|price/.test(hint)) return 0;
+    if (/bool/.test(hint)) return false;
+    if (/\{|object|dict|record|cart|order|input|request|payload|options|props|config|body|event|message/.test(hint)) return {};
+    return "";
+  }
+
+  function runArgsDraftFor(node, state) {
+    if (runArgsByNode[node.id] !== undefined) return runArgsByNode[node.id];
+    const skeleton = (state?.args || []).map((arg) => argSkeleton(arg.spec, arg.name));
+    return JSON.stringify(skeleton, null, 2);
+  }
+
+  function formatValue(value) {
+    try {
+      const text = JSON.stringify(value, null, 1);
+      return text?.length > 900 ? `${text.slice(0, 900)}…` : text ?? "";
+    } catch {
+      return String(value);
+    }
+  }
+
+  // Lay a captured trace onto the document: one new state per traced node with
+  // the real args/return values, and the executed order as the animation.
+  function applyRunOverlay(run) {
+    const resultsBySeq = new Map();
+    for (const event of run.events || []) {
+      if (event.kind === "return" || event.kind === "throw") resultsBySeq.set(event.of, event);
+    }
+    const callsBySymbol = new Map();
+    const order = [];
+    for (const event of run.events || []) {
+      if (event.kind !== "call" || !event.symbolId) continue;
+      if (!callsBySymbol.has(event.symbolId)) {
+        callsBySymbol.set(event.symbolId, { args: event.args, seq: event.seq, count: 0 });
+        order.push(event.symbolId);
+      }
+      callsBySymbol.get(event.symbolId).count += 1;
+    }
+    if (!order.length) return false;
+
+    const label = `run ${new Date().toLocaleTimeString()}`;
+    setActiveDocument((doc) => {
+      let nodes = doc.nodes || [];
+      const selection = { ...(doc.selectedStateByNodeId || {}) };
+      for (const [symbolId, info] of callsBySymbol) {
+        const node = findNodeInTree(nodes, symbolId);
+        if (!node?.data?.states?.length) continue;
+        const outcome = resultsBySeq.get(info.seq);
+        const base = node.data.states[0];
+        const argValues = info.args || {};
+        const newState = {
+          id: uid("state"),
+          name: label,
+          parentStateKey: null,
+          args: (base.args || []).map((arg, index) => ({
+            ...arg,
+            id: uid("arg"),
+            note:
+              arg.name in argValues
+                ? formatValue(argValues[arg.name])
+                : formatValue(Object.values(argValues)[index]),
+          })),
+          returns: (base.returns?.length ? base.returns : [{ name: "result", spec: "" }]).map(
+            (ret, index) => ({
+              ...ret,
+              id: uid("ret"),
+              note:
+                index === 0
+                  ? outcome?.kind === "throw"
+                    ? `THREW ${formatValue(outcome.error)}`
+                    : formatValue(outcome?.result)
+                  : "",
+            })
+          ),
+          extraNote: [
+            `Captured by ${label}`,
+            `called ×${info.count}`,
+            outcome?.durationMs != null ? `${outcome.durationMs}ms` : "",
+            outcome?.kind === "throw" ? "threw an exception" : "",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        };
+        nodes = patchNodeInTree(nodes, symbolId, {
+          data: { ...node.data, states: [...node.data.states, newState] },
+        });
+        selection[symbolId] = newState.id;
+      }
+      return {
+        ...doc,
+        nodes,
+        selectedStateByNodeId: selection,
+        animation: { speedMs: 700, sequence: order },
+      };
+    });
+    return true;
+  }
+
+  // ----- Live attach -----------------------------------------------------------
+
+  const canvasSymbolIds = useMemo(() => {
+    const ids = [];
+    const walk = (list) => {
+      for (const node of list || []) {
+        if (node.type === "functionNode" && node.data?.source?.file) ids.push(node.id);
+        walk(node.data?.subflow?.nodes);
+      }
+    };
+    walk(treeNodes);
+    return ids;
+  }, [treeNodes]);
+
+  const stopLiveStream = useCallback(() => {
+    liveSourceRef.current?.close();
+    liveSourceRef.current = null;
+  }, []);
+
+  async function startAttach() {
+    const repoPath = activeDocument.scan?.rootPath || defaultScanPath;
+    if (!repoPath) {
+      setAttachError("Scan the codebase first so the repository root is known.");
+      return;
+    }
+    if (!canvasSymbolIds.length) {
+      setAttachError("Load a flow first — the functions on this canvas are what gets probed.");
+      return;
+    }
+    setAttachError("");
+    try {
+      const session = await api.attachStart({
+        path: repoPath,
+        branch: activeDocument.scan?.branch,
+        inspectUrl,
+        symbolIds: canvasSymbolIds,
+      });
+      localStorage.setItem("function-flow:inspect-url", inspectUrl);
+      setAttach(session);
+      setLiveHits([]);
+      setLiveCounts({});
+
+      const source = new EventSource(api.attachEventsUrl(session.sessionId));
+      liveSourceRef.current = source;
+      source.onmessage = (message) => {
+        const event = JSON.parse(message.data);
+        if (event.kind === "status") {
+          setAttach((current) => (current ? { ...current, status: event.status } : current));
+          if (event.status === "closed") stopLiveStream();
+          return;
+        }
+        if (event.kind !== "call") return;
+        setLiveHits((current) => [event, ...current].slice(0, 200));
+        setLiveCounts((current) => ({
+          ...current,
+          [event.symbolId]: (current[event.symbolId] || 0) + 1,
+        }));
+      };
+      source.onerror = () => {
+        setAttachError("Live event stream dropped. Stop and re-attach if the app is still running.");
+      };
+    } catch (error) {
+      setAttachError(error.message);
+    }
+  }
+
+  async function stopAttach() {
+    stopLiveStream();
+    if (attach?.sessionId) {
+      try {
+        await api.attachStop(attach.sessionId);
+      } catch {
+        // the session may already be gone
+      }
+    }
+    setAttach(null);
+  }
+
+  // On unmount (tab switch, navigation) stop the server-side session too —
+  // otherwise its probes keep briefly pausing the target app with no UI attached.
+  const attachIdRef = useRef(null);
+  useEffect(() => {
+    attachIdRef.current = attach?.sessionId || null;
+  }, [attach]);
+  useEffect(
+    () => () => {
+      stopLiveStream();
+      if (attachIdRef.current) void api.attachStop(attachIdRef.current);
+    },
+    [stopLiveStream]
+  );
+
+  // Write the captured live hits onto the canvas as states, exactly like a run.
+  function applyLiveCapture() {
+    const events = [...liveHits].reverse(); // chronological
+    const applied = applyRunOverlay({ events });
+    if (!applied) {
+      setAttachError("No captured hits mapped onto nodes on this canvas.");
+      return;
+    }
+    setLastRun({
+      fn: "live capture",
+      ok: true,
+      applied: true,
+      events,
+      at: new Date().toLocaleTimeString(),
+    });
+  }
+
+  async function runSelectedFunction() {
+    if (!selectedNode?.data?.source?.file || runBusy) return;
+    const repoPath = activeDocument.scan?.rootPath || defaultScanPath;
+    if (!repoPath) {
+      alert("Scan the codebase first so the repository root is known.");
+      return;
+    }
+    const file = selectedNode.data.source.file;
+    const fnName = (selectedNode.data.functionName || "").split(".").pop();
+
+    let args;
+    try {
+      args = JSON.parse(runArgsDraftFor(selectedNode, selectedState) || "[]");
+    } catch (error) {
+      alert(`Args must be a JSON array: ${error.message}`);
+      return;
+    }
+    if (!Array.isArray(args)) {
+      alert("Args must be a JSON array — one entry per parameter.");
+      return;
+    }
+
+    const consentKey = `function-flow:run-consent:${repoPath}`;
+    if (!localStorage.getItem(consentKey)) {
+      const accepted = confirm(
+        `Run ${fnName}() from ${file}?\n\nThis executes your project's code with its real environment — database writes, network calls and any other side effects WILL happen.\n\nOK runs it now and remembers this choice for this project.`
+      );
+      if (!accepted) return;
+      localStorage.setItem(consentKey, "yes");
+    }
+
+    setRunBusy(true);
+    try {
+      const run = await api.run({
+        path: repoPath,
+        branch: activeDocument.scan?.branch,
+        file,
+        fn: fnName,
+        args,
+      });
+      const applied = applyRunOverlay(run);
+      setLastRun({ ...run, fn: fnName, applied, at: new Date().toLocaleTimeString() });
+    } catch (error) {
+      setLastRun({ ok: false, fn: fnName, error: error.message, events: [], applied: false });
+    } finally {
+      setRunBusy(false);
+    }
+  }
+
   function selectedTitle() {
     if (!selectedNode) return "No node selected";
     if (selectedNode.type !== "functionNode") return nodeDisplayName(selectedNode);
@@ -995,6 +1277,108 @@ export default function CanvasView({
           <p className="hint">
             Click a source node first, then a target node. Orange marks the source and green marks valid targets. You can also drag from a handle to connect.
           </p>
+        )}
+
+        <hr />
+
+        <h3>Live Attach</h3>
+
+        {!attach ? (
+          <>
+            <label>Inspector URL</label>
+            <input
+              value={inspectUrl}
+              onChange={(event) => setInspectUrl(event.target.value)}
+              placeholder="http://127.0.0.1:9229"
+            />
+            <div className="panel-actions">
+              <button
+                className="active"
+                onClick={startAttach}
+                disabled={!canvasSymbolIds.length}
+              >
+                ◉ Attach & record
+              </button>
+            </div>
+            <p className="hint">
+              Start your app with <code>node --inspect</code>, then attach: every function on this
+              canvas is probed and lights up as the real process runs. Your code is not modified.
+            </p>
+          </>
+        ) : (
+          <>
+            <div className="live-status">
+              <span className={`live-dot ${attach.status === "recording" ? "on" : ""}`} />
+              <strong>
+                {attach.status === "recording" ? "Recording" : attach.status} · {liveHits.length} hit(s)
+              </strong>
+              <small>
+                {attach.probed} probe(s) armed
+                {attach.pending > 0 ? ` · ${attach.pending} waiting for their module to load` : ""}
+              </small>
+              {attach.target && <small className="live-target">{attach.target}</small>}
+            </div>
+
+            {liveHits.length > 0 && (
+              <div className="live-feed">
+                {liveHits.slice(0, 6).map((hit) => (
+                  <button
+                    key={hit.seq}
+                    className="live-feed-row"
+                    onClick={() => {
+                      focusNode(hit.symbolId);
+                      setActiveDocument((doc) => ({
+                        ...doc,
+                        selectedNodeId: hit.symbolId,
+                        selectedPart: { type: "extra" },
+                      }));
+                    }}
+                  >
+                    <strong>{hit.fn}()</strong>
+                    <code>{formatValue(hit.args)?.slice(0, 90)}</code>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="panel-actions">
+              <button onClick={applyLiveCapture} disabled={!liveHits.length}>
+                Write values to canvas
+              </button>
+              <button onClick={stopAttach}>Stop recording</button>
+            </div>
+            <p className="hint">
+              Exercise your app (send a request, a message, a job) and watch the nodes pulse.
+            </p>
+          </>
+        )}
+
+        {attachError && <p className="scan-error">{attachError}</p>}
+
+        {lastRun && (
+          <>
+            <hr />
+            <h3>Last Run</h3>
+            <div className="loaded-scan">
+              <strong>
+                {lastRun.fn}() — {lastRun.ok ? "completed" : lastRun.timedOut ? "timed out" : "failed"}
+              </strong>
+              <span>
+                {(lastRun.events || []).filter((event) => event.kind === "call").length} call(s) captured
+                {lastRun.applied ? " · values written to node states" : ""}
+              </span>
+              {lastRun.done && <span>result: {formatValue(lastRun.done.result)?.slice(0, 160)}</span>}
+              {lastRun.error && <span className="scan-error">{String(lastRun.error).slice(0, 200)}</span>}
+              {lastRun.stderr && !lastRun.ok && (
+                <span className="scan-error">{lastRun.stderr.slice(0, 200)}</span>
+              )}
+            </div>
+            {lastRun.applied && (
+              <div className="panel-actions">
+                <button onClick={playAnimation}>Play captured run</button>
+              </div>
+            )}
+          </>
         )}
 
         <hr />
@@ -1175,6 +1559,32 @@ export default function CanvasView({
               <div className="source-box">
                 <span>Abstraction</span>
                 <code>{selectedNode.data.abstract.functions} inner function(s) folded here</code>
+              </div>
+            )}
+
+            {selectedNode.type === "functionNode" && selectedNode.data?.source?.file && (
+              <div className="run-box">
+                <label>Run this function · args as a JSON array</label>
+                <textarea
+                  className="run-args"
+                  spellCheck={false}
+                  value={runArgsDraftFor(selectedNode, selectedState)}
+                  onChange={(event) =>
+                    setRunArgsByNode((current) => ({
+                      ...current,
+                      [selectedNode.id]: event.target.value,
+                    }))
+                  }
+                />
+                <div className="panel-actions">
+                  <button className="active" disabled={runBusy} onClick={runSelectedFunction}>
+                    {runBusy ? "Running…" : "▶ Run with tracing"}
+                  </button>
+                </div>
+                <p className="hint">
+                  Executes your real code in a child process (side effects included) and lays the
+                  captured values onto the diagram as a new state per node.
+                </p>
               </div>
             )}
 

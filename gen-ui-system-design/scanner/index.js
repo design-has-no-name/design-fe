@@ -1384,6 +1384,75 @@ export function scanRepository({ inputPath, branch = "", query = "", flowIds = [
   });
 }
 
+// Compact symbol records for external consumers (the live-attach prober).
+export function getSymbols({ inputPath, branch = "", ids = [] }) {
+  const repoInfo = getRepositoryInfo(inputPath);
+  return analyzeForRequest(repoInfo, branch, (graph) => {
+    const wanted = ids?.length ? new Set(ids) : null;
+    return {
+      rootPath: repoInfo.requestedRoot,
+      symbols: graph.symbols
+        .filter((symbol) => !wanted || wanted.has(symbol.id))
+        .map((symbol) => ({
+          id: symbol.id,
+          name: symbol.name,
+          qualifiedName: symbol.qualifiedName,
+          file: symbol.file,
+          line: symbol.line,
+          endLine: symbol.endLine,
+          params: (symbol.params || []).map((param) => ({ name: param.name })),
+        })),
+    };
+  });
+}
+
+// ----- Runtime traces -----------------------------------------------------------
+// Annotate harness events (runner/protocol.md) with the symbol ids of the
+// indexed functions they hit, so a trace can be laid onto a canvas document.
+
+export function mapTraceEvents({ inputPath, branch = "", events = [] }) {
+  const repoInfo = getRepositoryInfo(inputPath);
+  return analyzeForRequest(repoInfo, branch, (graph) => {
+    const byFile = new Map();
+    for (const symbol of graph.symbols) {
+      if (!byFile.has(symbol.file)) byFile.set(symbol.file, []);
+      byFile.get(symbol.file).push(symbol);
+    }
+
+    const symbolBySeq = new Map();
+    const mapped = events.map((event) => {
+      if (event.kind !== "call") return event;
+      let best = null;
+      let bestScore = Infinity;
+      for (const symbol of byFile.get(event.file) || []) {
+        const nameMatch = symbol.name === event.fn || symbol.qualifiedName.endsWith(`.${event.fn}`);
+        const startDelta = Math.abs(event.line - symbol.line);
+        const inRange = event.line >= symbol.line && event.line <= (symbol.endLine || symbol.line + 2);
+        let score = Infinity;
+        if (nameMatch && startDelta <= 3) score = startDelta;
+        else if (nameMatch && inRange) score = 20 + startDelta;
+        else if (startDelta <= 1) score = 40 + startDelta;
+        else if (inRange) score = 200 + startDelta;
+        if (score < bestScore) {
+          bestScore = score;
+          best = symbol;
+        }
+      }
+      const symbolId = bestScore === Infinity ? null : best.id;
+      if (symbolId) symbolBySeq.set(event.seq, symbolId);
+      return { ...event, symbolId };
+    });
+
+    return {
+      events: mapped.map((event) =>
+        event.kind === "return" || event.kind === "throw"
+          ? { ...event, symbolId: symbolBySeq.get(event.of) || null }
+          : event
+      ),
+    };
+  });
+}
+
 // ----- Chat -------------------------------------------------------------------
 // Deterministic half of the chat feature: classify the question, build a
 // grounded diagram for it, compose a plain-text answer from the graph, and

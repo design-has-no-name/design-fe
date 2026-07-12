@@ -11,9 +11,17 @@ function flowStateClasses(data) {
     data.__animVisited ? "anim-visited" : "",
     data.__animDim ? "anim-dim" : "",
     data.__wireHighlight ? "wire-highlight" : "",
+    data.__liveActive ? "live-active" : "",
+    data.__liveHits ? "live-hit" : "",
   ]
     .filter(Boolean)
     .join(" ");
+}
+
+// Badge showing how many times a live-attached process has executed this node.
+function LiveBadge({ data }) {
+  if (!data.__liveHits) return null;
+  return <span className="live-badge" title="Hits captured from the live process">◉ {data.__liveHits}</span>;
 }
 
 export function FunctionNode({ id, data, selected }) {
@@ -90,6 +98,7 @@ export function FunctionNode({ id, data, selected }) {
       <Handle type="target" position={Position.Left} />
 
       {data.__hasSub && <span className="sub-badge" title="Has inner flow — double-click">⊕ inner</span>}
+      <LiveBadge data={data} />
 
       <div
         className="fn-node-top nodrag nopan"

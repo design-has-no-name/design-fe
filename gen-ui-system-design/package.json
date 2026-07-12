@@ -15,7 +15,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@babel/core": "^8.0.1",
     "@babel/parser": "^7.29.7",
+    "@babel/preset-typescript": "^8.0.1",
     "@babel/traverse": "^7.29.7",
     "@supabase/supabase-js": "^2.57.4",
     "@xyflow/react": "^12.10.2",

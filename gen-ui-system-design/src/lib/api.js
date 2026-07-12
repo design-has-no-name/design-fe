@@ -26,4 +26,11 @@ export const api = {
   scan: ({ path, branch, query, flowIds, focusSymbol }) =>
     post("/api/codebase/scan", { path, branch, query, flowIds, focusSymbol }),
   chat: ({ path, branch, messages }) => post("/api/chat", { path, branch, messages }),
+  run: ({ path, branch, file, fn, args, timeoutMs }) =>
+    post("/api/run", { path, branch, file, fn, args, timeoutMs, confirm: true }),
+  attachStart: ({ path, branch, inspectUrl, symbolIds }) =>
+    post("/api/attach/start", { path, branch, inspectUrl, symbolIds }),
+  attachStop: (sessionId) => post("/api/attach/stop", { sessionId }),
+  attachEventsUrl: (sessionId) =>
+    `${codebaseApiBase}/api/attach/events?sessionId=${encodeURIComponent(sessionId)}`,
 };

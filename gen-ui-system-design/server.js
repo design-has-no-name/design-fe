@@ -1,14 +1,25 @@
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import {
   chatRepository,
   discoverRepositoryFlows,
   executeChatAction,
+  getSymbols,
   inspectRepository,
+  mapTraceEvents,
   scanRepository,
   scannerConfig,
 } from "./scanner/index.js";
+import {
+  attachSessionSummary,
+  getAttachSession,
+  startAttachSession,
+  stopAttachSession,
+} from "./runner/attach.mjs";
 
 dotenv.config();
 
@@ -513,6 +524,185 @@ app.post("/api/codebase/scan", (req, res) => {
   } catch (error) {
     return handleCodebaseError(res, error);
   }
+});
+
+// ----- Run a function with tracing ------------------------------------------------
+// Spawns the per-language harness (runner/) in a child process with the
+// project as cwd, collects trace events from fd 3, and maps them onto indexed
+// symbol ids. Executes the user's real code — the client must send
+// confirm: true, and runs are killed after timeoutMs.
+
+const RUNNER_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "runner");
+const RUN_TIMEOUT_DEFAULT = 30000;
+const RUN_TIMEOUT_MAX = 120000;
+const NODE_RUN_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts"]);
+
+app.post("/api/run", async (req, res) => {
+  try {
+    const { path: repoPath, branch, file, fn, args = [], timeoutMs, confirm } = req.body || {};
+    if (!confirm) {
+      return res.status(400).json({
+        error: "Set confirm: true — running executes the project's code with its real environment and side effects.",
+      });
+    }
+    if (!repoPath || !file || !fn) {
+      return res.status(400).json({ error: "path, file and fn are required." });
+    }
+    if (!Array.isArray(args)) {
+      return res.status(400).json({ error: "args must be a JSON array (one entry per parameter)." });
+    }
+
+    const info = inspectRepository(repoPath);
+    const root = info.rootPath;
+    const absoluteTarget = path.resolve(root, file);
+    if (!absoluteTarget.startsWith(root + path.sep)) {
+      return res.status(400).json({ error: "file must be inside the repository." });
+    }
+
+    const extension = path.extname(file).toLowerCase();
+    let command;
+    let commandArgs;
+    const harnessArgs = ["--root", root, "--file", file, "--fn", fn, "--args", JSON.stringify(args)];
+    if (extension === ".py") {
+      command = process.env.FF_PYTHON || "python3";
+      commandArgs = [path.join(RUNNER_DIR, "python", "harness.py"), ...harnessArgs];
+    } else if (NODE_RUN_EXTENSIONS.has(extension)) {
+      command = process.execPath;
+      commandArgs = [path.join(RUNNER_DIR, "node", "harness.mjs"), ...harnessArgs];
+    } else {
+      return res.status(400).json({
+        error: `Running ${extension} files is not supported yet — JS/TS and Python are (more language harnesses are planned; see runner/protocol.md).`,
+      });
+    }
+
+    const child = spawn(command, commandArgs, {
+      cwd: root,
+      env: { ...process.env, FF_TRACE_FD: "3" },
+      stdio: ["ignore", "pipe", "pipe", "pipe"],
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let traceBuffer = "";
+    const events = [];
+    child.stdout.on("data", (chunk) => {
+      if (stdout.length < 20000) stdout += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      if (stderr.length < 20000) stderr += chunk;
+    });
+    child.stdio[3].on("data", (chunk) => {
+      traceBuffer += chunk;
+      let newline;
+      while ((newline = traceBuffer.indexOf("\n")) >= 0) {
+        const line = traceBuffer.slice(0, newline).trim();
+        traceBuffer = traceBuffer.slice(newline + 1);
+        if (!line) continue;
+        try {
+          events.push(JSON.parse(line));
+        } catch {
+          // partial/garbled line — skip
+        }
+      }
+    });
+
+    let timedOut = false;
+    const timeout = Math.min(Number(timeoutMs) || RUN_TIMEOUT_DEFAULT, RUN_TIMEOUT_MAX);
+    const exitCode = await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+      }, timeout);
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve(code ?? -1);
+      });
+      child.on("error", (error) => {
+        clearTimeout(timer);
+        stderr += String(error);
+        resolve(-1);
+      });
+    });
+
+    let mappedEvents = events;
+    try {
+      mappedEvents = mapTraceEvents({ inputPath: root, branch, events }).events;
+    } catch (error) {
+      console.error("[run] could not map trace to symbols:", error.message);
+    }
+
+    return res.json({
+      ok: exitCode === 0 && !timedOut,
+      exitCode,
+      timedOut,
+      events: mappedEvents,
+      stdout,
+      stderr,
+      done: events.find((event) => event.kind === "done") || null,
+      error: timedOut
+        ? `Run killed after ${timeout}ms.`
+        : events.find((event) => event.kind === "error")?.message || null,
+    });
+  } catch (error) {
+    return handleCodebaseError(res, error);
+  }
+});
+
+// ----- Live attach (Mode B) --------------------------------------------------------
+// Attach to a running Node process (started with --inspect), probe the
+// functions currently on the canvas, and stream every hit over SSE.
+
+app.post("/api/attach/start", async (req, res) => {
+  try {
+    const { path: repoPath, branch, inspectUrl, symbolIds } = req.body || {};
+    if (!repoPath) return res.status(400).json({ error: "path is required." });
+
+    const { rootPath, symbols } = getSymbols({
+      inputPath: repoPath,
+      branch,
+      ids: Array.isArray(symbolIds) ? symbolIds : [],
+    });
+    const probes = symbols.slice(0, 60); // keep per-hit overhead sane
+    const session = await startAttachSession({
+      root: rootPath,
+      inspectUrl: inspectUrl || undefined,
+      symbols: probes,
+    });
+    return res.json(attachSessionSummary(session));
+  } catch (error) {
+    return handleCodebaseError(res, error);
+  }
+});
+
+app.post("/api/attach/stop", async (req, res) => {
+  const stopped = await stopAttachSession(req.body?.sessionId);
+  return res.json({ stopped });
+});
+
+app.get("/api/attach/events", (req, res) => {
+  const session = getAttachSession(String(req.query.sessionId || ""));
+  if (!session) return res.status(404).json({ error: "No such attach session." });
+
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+  });
+  const write = (payload) => res.write(`data: ${JSON.stringify(payload)}\n\n`);
+
+  // Backlog first, then live events.
+  for (const event of session.events) write(event);
+  const onEvent = (event) => write(event);
+  const onStatus = (status) => write({ kind: "status", status });
+  session.emitter.on("event", onEvent);
+  session.emitter.on("status", onStatus);
+  const heartbeat = setInterval(() => res.write(": ping\n\n"), 15000);
+
+  req.on("close", () => {
+    clearInterval(heartbeat);
+    session.emitter.off("event", onEvent);
+    session.emitter.off("status", onStatus);
+  });
 });
 
 // ----- Repository chat --------------------------------------------------------

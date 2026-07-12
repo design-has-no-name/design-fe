@@ -64,6 +64,30 @@ CODEBASE_TRUNK_MAX_HOPS=8      # max top-level nodes per flow
 CODEBASE_FLAT_MAX_SYMBOLS=8    # flows this small skip abstraction
 ```
 
+## Capturing real data
+
+Static analysis shows what *can* happen; two capture modes overlay what *did*:
+
+**Run with tracing (simulator).** Select a function node → the right panel offers an
+args editor (JSON array) → **▶ Run with tracing**. The function executes in a child
+process with the project's real environment (explicit consent, remembered per
+project, hard timeout), probes record every project-level call, and the captured
+values land on the diagram: one new state per node with the actual args/returns,
+and the executed order as a playable animation. JS/TS (ESM, incl. `.ts` imports)
+and Python are supported today; the trace protocol (`runner/protocol.md`) is
+language-neutral — Go (`go build -overlay`) and a generic DAP adapter are planned.
+
+**Live attach (observer).** Start your app with `node --inspect`, then
+**◉ Attach & record** in the canvas's Live Attach panel. Every function on the
+canvas gets a debugger probe (no code modified); as real traffic flows, nodes
+pulse with hit badges, a live feed shows each call's actual arguments, and
+"Write values to canvas" persists the capture as states. Live mode captures
+arguments (shallow) but not return values yet.
+
+In both modes values are depth/size-capped, cycle-safe, and keys matching
+secret patterns (`token`, `apiKey`, `password`, …) are redacted before leaving
+the capture process.
+
 ## Chat and the LLM tier
 
 The chat always works offline: intent detection, diagrams, and answers come from the
