@@ -89,3 +89,32 @@ test("a designed diagram survives a reload", async ({ page }) => {
   await page.reload();
   await expect(page.locator('.fn-node input[value="checkoutDesigned"]')).toBeVisible({ timeout: 20000 });
 });
+
+test("the design bar and its prompt input are fully on screen", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(`${APP}/`);
+  await page.getByRole("button", { name: "Create project" }).click();
+  await page.waitForSelector(".tab-bar");
+
+  const viewport = page.viewportSize();
+  const fits = (box) => box && box.y >= 0 && box.y + box.height <= viewport.height;
+
+  // The launcher button must not hang below the fold (it did: the side panels
+  // were 100vh inside a shell that already had a tab bar above them).
+  const fab = page.locator(".design-fab");
+  await expect(fab).toBeVisible();
+  expect(fits(await fab.boundingBox()), "the Design with AI button is cut off").toBe(true);
+
+  await fab.click();
+  const bar = page.locator(".design-bar");
+  await expect(bar).toBeVisible();
+  expect(fits(await bar.boundingBox()), "the design bar is cut off").toBe(true);
+
+  const input = page.locator(".design-input-row textarea");
+  await expect(input).toBeVisible();
+  expect(fits(await input.boundingBox()), "the prompt input is cut off").toBe(true);
+
+  // And it is actually typeable where it sits.
+  await input.fill("add a cache");
+  await expect(input).toHaveValue("add a cache");
+});

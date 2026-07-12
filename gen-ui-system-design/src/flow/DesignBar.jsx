@@ -108,7 +108,7 @@ export default function DesignBar({ document: activeDocument, onApply, repoPath,
               void submit();
             }
           }}
-          placeholder="Describe what to design or change — e.g. “add a Redis cache in front of the orders lookup”"
+          placeholder="Describe what to design or change…"
         />
         <button className="active" onClick={() => void submit()} disabled={busy || !instruction.trim()}>
           {busy ? "Designing…" : "Apply"}

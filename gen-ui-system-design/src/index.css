@@ -382,8 +382,11 @@ hr {
 /* Main layout */
 
 .function-flow-page {
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  /* Fills whatever space the project shell gives it (the tab bar sits above),
+     falling back to the viewport when rendered standalone. */
+  height: 100%;
+  min-height: 0;
   display: grid;
   grid-template-columns: 320px 1fr 370px;
   overflow: hidden;
@@ -392,7 +395,10 @@ hr {
 
 .left-panel,
 .right-panel {
-  height: 100vh;
+  /* Fill the grid row, not the viewport: inside a project these sit below the
+     tab bar, and 100vh here stretched the whole canvas off the bottom. */
+  height: 100%;
+  min-height: 0;
   overflow-y: auto;
   background: #ffffff;
   padding: 18px;
@@ -501,7 +507,8 @@ hr {
 /* Canvas */
 
 .flow-canvas {
-  height: 100vh;
+  height: 100%;
+  min-height: 0;
   background: #ffffff;
 }
 
@@ -2003,10 +2010,10 @@ hr {
 
 .design-fab {
   position: absolute;
-  bottom: 20px;
+  bottom: 22px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 6;
+  z-index: 20;
   background: var(--button);
   color: #ffffff;
   border: 1px solid var(--button);
@@ -2024,11 +2031,13 @@ hr {
 
 .design-bar {
   position: absolute;
-  bottom: 18px;
+  bottom: 22px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 6;
-  width: min(720px, calc(100% - 48px));
+  z-index: 20;
+  width: min(680px, calc(100% - 260px));
+  max-height: calc(100% - 44px);
+  overflow-y: auto;
   display: grid;
   gap: 8px;
   background: var(--panel);
@@ -2119,7 +2128,7 @@ hr {
 .design-input-row textarea {
   flex: 1;
   resize: none;
-  min-height: 40px;
+  min-height: 44px;
   max-height: 120px;
   padding: 10px 12px;
   border: 1px solid var(--border-strong);
@@ -2145,4 +2154,9 @@ hr {
 .design-ground input {
   width: auto;
   margin: 0;
+}
+
+/* Keep React Flow's MiniMap clear of the design bar. */
+.flow-canvas .react-flow__minimap {
+  bottom: 84px;
 }
