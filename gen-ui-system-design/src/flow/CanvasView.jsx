@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlow, Background, Controls, MiniMap } from "@xyflow/react";
 import { CanvasContext } from "./CanvasContext.jsx";
 import { nodeTypes } from "./nodeTypes.js";
-import DesignBar from "./DesignBar.jsx";
 import { formatValue, useCapture } from "./useCapture.js";
 import { api } from "../lib/api.js";
 import {
@@ -1323,13 +1322,6 @@ export default function CanvasView({
           <Controls />
           <MiniMap pannable zoomable />
         </ReactFlow>
-
-        <DesignBar
-          document={activeDocument}
-          onApply={(next) => setActiveDocument(() => ({ ...next, selectedNodeId: "", selectedPart: null }))}
-          repoPath={activeDocument.scan?.rootPath || defaultScanPath}
-          branch={activeDocument.scan?.branch}
-        />
       </main>
 
       {!rightCollapsed && (

@@ -27,7 +27,6 @@ import {
   startLaunchSession,
   stopLaunchSession,
 } from "./runner/launch.mjs";
-import { applyOperations, buildDesignPrompt } from "./design/agent.js";
 
 dotenv.config();
 
@@ -721,81 +720,6 @@ app.get("/api/attach/events", (req, res) => {
     session.emitter.off("event", onEvent);
     session.emitter.off("status", onStatus);
   });
-});
-
-// ----- Design agent -------------------------------------------------------------------
-// Generative counterpart to the chat: instead of explaining existing code, it
-// creates and edits diagrams on the canvas. The model returns operations, not a
-// whole document, and every operation is validated before it touches the canvas
-// (see design/agent.js) — so a bad response can add nothing worse than nothing.
-
-app.post("/api/design", async (req, res) => {
-  try {
-    const { instruction, document, path: repoPath, branch, ground } = req.body || {};
-    if (!instruction || typeof instruction !== "string") {
-      return res.status(400).json({ error: "instruction is required." });
-    }
-    if (!process.env.GEMINI_API_KEY) {
-      return res.status(400).json({
-        error: "The design agent needs GEMINI_API_KEY in .env (the rest of the app works without it).",
-      });
-    }
-
-    // Optional grounding: let the design borrow real names from the codebase.
-    let grounding = "";
-    if (ground && repoPath) {
-      try {
-        const digest = chatRepository({ inputPath: repoPath, branch, question: instruction });
-        grounding = digest.context?.slice(0, 4000) || "";
-      } catch {
-        grounding = "";
-      }
-    }
-
-    const prompt = buildDesignPrompt({ instruction, document: document || { nodes: [], edges: [] }, grounding });
-
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": process.env.GEMINI_API_KEY,
-        },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: {
-            response_mime_type: "application/json",
-            temperature: 0.4,
-            maxOutputTokens: 8192,
-            thinkingConfig: { thinkingBudget: 0 },
-          },
-        }),
-      }
-    );
-    const data = await response.json();
-    if (!response.ok) {
-      return res.status(response.status).json({
-        error: data?.error?.message || "Gemini API error.",
-      });
-    }
-    const text = data?.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("").trim();
-    if (!text) return res.status(502).json({ error: "The design agent returned an empty response." });
-
-    const plan = safeJsonParse(text);
-    const result = applyOperations(document || { nodes: [], edges: [] }, plan.operations || []);
-
-    return res.json({
-      summary: plan.summary || "Updated the canvas.",
-      document: result.document,
-      applied: result.applied,
-      rejected: result.rejected,
-      operations: (plan.operations || []).length,
-    });
-  } catch (error) {
-    console.error("[design]", error);
-    return res.status(500).json({ error: error.message || "The design agent failed." });
-  }
 });
 
 // ----- Harness-launch (Mode C) -------------------------------------------------------

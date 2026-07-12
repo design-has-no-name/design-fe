@@ -64,25 +64,6 @@ CODEBASE_TRUNK_MAX_HOPS=8      # max top-level nodes per flow
 CODEBASE_FLAT_MAX_SYMBOLS=8    # flows this small skip abstraction
 ```
 
-## Designing with AI
-
-The canvas is not only a viewer. **✎ Design with AI** (bottom of the canvas) opens a
-prompt bar that *creates and edits the diagram itself*:
-
-- *"Design a checkout flow with Stripe and an orders table"* — builds it from nothing.
-- *"Add a Redis cache in front of the cart lookup, and retry the Stripe charge"* —
-  edits what is already there, keeping existing nodes and their ids.
-
-The model returns **operations** (add/update/remove nodes and edges, nest a step
-inside a function's inner flow), never a raw document, and every operation is
-validated server-side before it touches the canvas — unknown ids, dangling edges
-and bogus node types are rejected rather than trusted (`design/agent.js`). Results
-are ordinary canvas nodes: draggable, editable, expandable, exportable. Each apply
-is a single **Undo**. Tick *"use names from the scanned codebase"* to have the
-design borrow real function names from your repo.
-
-Requires `GEMINI_API_KEY`; everything else in the app works without it.
-
 ## Capturing real data
 
 Static analysis shows what *can* happen; three capture modes overlay what *did*.
