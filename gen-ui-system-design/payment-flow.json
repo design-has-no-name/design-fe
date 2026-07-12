@@ -1,0 +1,440 @@
+{
+  "name": "Dockporter Payment Flow (FE → BE → AI)",
+  "document": {
+    "expandedNodeIds": ["ai-risk"],
+    "selectedStateByNodeId": {
+      "fe-checkout": "st-fe-checkout",
+      "be-intent": "st-be-intent",
+      "be-webhook": "st-be-webhook",
+      "ai-risk": "st-ai-risk",
+      "i-validate": "st-i-validate",
+      "i-amount": "st-i-amount",
+      "i-persist": "st-i-persist",
+      "w-verify": "st-w-verify",
+      "w-fetch": "st-w-fetch",
+      "w-update": "st-w-update",
+      "a-features": "st-a-features",
+      "a-prompt": "st-a-prompt",
+      "a-parse": "st-a-parse"
+    },
+    "nodes": [
+      {
+        "id": "fe-checkout",
+        "type": "functionNode",
+        "position": { "x": 40, "y": 120 },
+        "data": {
+          "variableName": "session",
+          "functionName": "startCheckout",
+          "states": [
+            {
+              "id": "st-fe-checkout",
+              "name": "dockie-FE",
+              "parentStateKey": null,
+              "args": [
+                { "id": "a1", "name": "cartId", "spec": "string", "note": "Selected shipment/cart id" },
+                { "id": "a2", "name": "user", "spec": "AuthUser", "note": "From auth context" }
+              ],
+              "returns": [
+                { "id": "r1", "name": "session", "spec": "PaymentSession", "note": "{ authorization_url, reference }" }
+              ],
+              "extraNote": "dockie-FE checkout button. Calls dockporter-be to create a payment intent, then redirects the user to the provider's authorization_url."
+            }
+          ]
+        }
+      },
+      {
+        "id": "be-intent",
+        "type": "functionNode",
+        "position": { "x": 400, "y": 120 },
+        "data": {
+          "variableName": "intent",
+          "functionName": "createPaymentIntent",
+          "states": [
+            {
+              "id": "st-be-intent",
+              "name": "dockporter-be",
+              "parentStateKey": null,
+              "args": [
+                { "id": "a1", "name": "cartId", "spec": "string", "note": "" },
+                { "id": "a2", "name": "userId", "spec": "UUID", "note": "" }
+              ],
+              "returns": [
+                { "id": "r1", "name": "intent", "spec": "{ reference, authorization_url }", "note": "" }
+              ],
+              "extraNote": "POST /payments/initiate. Validates the cart, computes the amount, persists a pending Payment row, and asks the provider to initialize a transaction. Double-click to open the inner flow."
+            }
+          ],
+          "subflow": {
+            "nodes": [
+              {
+                "id": "i-validate",
+                "type": "functionNode",
+                "position": { "x": 30, "y": 74 },
+                "data": {
+                  "variableName": "cart",
+                  "functionName": "validateCart",
+                  "states": [
+                    {
+                      "id": "st-i-validate",
+                      "name": "State 1",
+                      "parentStateKey": null,
+                      "args": [{ "id": "a1", "name": "cartId", "spec": "string", "note": "" }],
+                      "returns": [{ "id": "r1", "name": "cart", "spec": "Cart", "note": "Throws if empty/expired" }],
+                      "extraNote": ""
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "i-amount",
+                "type": "functionNode",
+                "position": { "x": 330, "y": 74 },
+                "data": {
+                  "variableName": "amount",
+                  "functionName": "computeAmount",
+                  "states": [
+                    {
+                      "id": "st-i-amount",
+                      "name": "State 1",
+                      "parentStateKey": null,
+                      "args": [{ "id": "a1", "name": "cart", "spec": "Cart", "note": "" }],
+                      "returns": [{ "id": "r1", "name": "amount", "spec": "number (kobo)", "note": "Items + fees" }],
+                      "extraNote": ""
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "i-persist",
+                "type": "functionNode",
+                "position": { "x": 630, "y": 74 },
+                "data": {
+                  "variableName": "payment",
+                  "functionName": "insertPayment",
+                  "states": [
+                    {
+                      "id": "st-i-persist",
+                      "name": "State 1",
+                      "parentStateKey": null,
+                      "args": [
+                        { "id": "a1", "name": "amount", "spec": "number", "note": "" },
+                        { "id": "a2", "name": "userId", "spec": "UUID", "note": "" }
+                      ],
+                      "returns": [{ "id": "r1", "name": "payment", "spec": "Payment(status=pending)", "note": "" }],
+                      "extraNote": ""
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "i-init",
+                "type": "externalNode",
+                "position": { "x": 330, "y": 300 },
+                "data": {
+                  "label": "POST /transaction/initialize",
+                  "service": "Paystack",
+                  "description": "Returns authorization_url + reference for the FE redirect."
+                }
+              },
+              {
+                "id": "i-db",
+                "type": "databaseNode",
+                "position": { "x": 630, "y": 300 },
+                "data": {
+                  "label": "payments",
+                  "engine": "PostgreSQL",
+                  "description": "INSERT pending row (reference, amount, user_id)."
+                }
+              }
+            ],
+            "edges": [
+              { "id": "ie1", "source": "i-validate", "target": "i-amount", "type": "step", "animated": true, "label": "cart" },
+              { "id": "ie2", "source": "i-amount", "target": "i-persist", "type": "step", "animated": true, "label": "amount" },
+              { "id": "ie3", "source": "i-persist", "target": "i-db", "type": "step", "animated": true, "label": "INSERT" },
+              { "id": "ie4", "source": "i-persist", "target": "i-init", "type": "step", "animated": true, "label": "reference" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "ext-paystack",
+        "type": "externalNode",
+        "position": { "x": 400, "y": 420 },
+        "data": {
+          "label": "Payment Provider",
+          "service": "Paystack",
+          "description": "Hosted checkout. Charges the customer, then calls back the dockporter-be webhook with charge.success."
+        }
+      },
+      {
+        "id": "be-webhook",
+        "type": "functionNode",
+        "position": { "x": 760, "y": 120 },
+        "data": {
+          "variableName": "result",
+          "functionName": "handlePaymentWebhook",
+          "states": [
+            {
+              "id": "st-be-webhook",
+              "name": "dockporter-be",
+              "parentStateKey": null,
+              "args": [
+                { "id": "a1", "name": "event", "spec": "WebhookEvent", "note": "charge.success payload" }
+              ],
+              "returns": [
+                { "id": "r1", "name": "result", "spec": "{ ok: true }", "note": "200 to provider" }
+              ],
+              "extraNote": "POST /payments/webhook. Verifies the signature, loads the Payment, marks it paid, then hands off to dockporter-ai for risk scoring. Double-click to open the inner flow."
+            }
+          ],
+          "subflow": {
+            "nodes": [
+              {
+                "id": "w-verify",
+                "type": "functionNode",
+                "position": { "x": 30, "y": 74 },
+                "data": {
+                  "variableName": "valid",
+                  "functionName": "verifySignature",
+                  "states": [
+                    {
+                      "id": "st-w-verify",
+                      "name": "State 1",
+                      "parentStateKey": null,
+                      "args": [
+                        { "id": "a1", "name": "event", "spec": "WebhookEvent", "note": "" },
+                        { "id": "a2", "name": "secret", "spec": "string", "note": "HMAC key" }
+                      ],
+                      "returns": [{ "id": "r1", "name": "valid", "spec": "boolean", "note": "Reject if false" }],
+                      "extraNote": ""
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "w-fetch",
+                "type": "functionNode",
+                "position": { "x": 330, "y": 74 },
+                "data": {
+                  "variableName": "payment",
+                  "functionName": "getPayment",
+                  "states": [
+                    {
+                      "id": "st-w-fetch",
+                      "name": "State 1",
+                      "parentStateKey": null,
+                      "args": [{ "id": "a1", "name": "reference", "spec": "string", "note": "" }],
+                      "returns": [{ "id": "r1", "name": "payment", "spec": "Payment", "note": "" }],
+                      "extraNote": ""
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "w-update",
+                "type": "functionNode",
+                "position": { "x": 630, "y": 74 },
+                "data": {
+                  "variableName": "updated",
+                  "functionName": "markPaid",
+                  "states": [
+                    {
+                      "id": "st-w-update",
+                      "name": "State 1",
+                      "parentStateKey": null,
+                      "args": [{ "id": "a1", "name": "payment", "spec": "Payment", "note": "" }],
+                      "returns": [{ "id": "r1", "name": "updated", "spec": "Payment(status=paid)", "note": "" }],
+                      "extraNote": ""
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "w-secret",
+                "type": "variableNode",
+                "position": { "x": 30, "y": 300 },
+                "data": {
+                  "name": "PAYSTACK_SECRET",
+                  "valueType": "env string",
+                  "value": "sk_live_••••",
+                  "note": "Loaded from environment; used for HMAC verification."
+                }
+              },
+              {
+                "id": "w-emit",
+                "type": "externalNode",
+                "position": { "x": 630, "y": 300 },
+                "data": {
+                  "label": "POST /risk/assess",
+                  "service": "dockporter-ai",
+                  "description": "Hands the paid Payment to the AI service for risk scoring."
+                }
+              }
+            ],
+            "edges": [
+              { "id": "we0", "source": "w-secret", "target": "w-verify", "type": "step", "animated": true, "label": "secret" },
+              { "id": "we1", "source": "w-verify", "target": "w-fetch", "type": "step", "animated": true, "label": "reference" },
+              { "id": "we2", "source": "w-fetch", "target": "w-update", "type": "step", "animated": true, "label": "payment" },
+              { "id": "we3", "source": "w-update", "target": "w-emit", "type": "step", "animated": true, "label": "payment.completed" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "ai-risk",
+        "type": "functionNode",
+        "position": { "x": 1140, "y": 80 },
+        "data": {
+          "variableName": "risk",
+          "functionName": "assessPaymentRisk",
+          "states": [
+            {
+              "id": "st-ai-risk",
+              "name": "dockporter-ai",
+              "parentStateKey": null,
+              "args": [
+                { "id": "a1", "name": "payment", "spec": "Payment", "note": "From the webhook" },
+                { "id": "a2", "name": "user", "spec": "User", "note": "History/profile" }
+              ],
+              "returns": [
+                { "id": "r1", "name": "risk", "spec": "{ score: 0-1, label }", "note": "Persisted to payments.risk_score" }
+              ],
+              "extraNote": "dockporter-ai entrypoint. Builds features, prompts the risk model, parses the score. This node is pre-expanded so you can see its inner flow on the canvas."
+            }
+          ],
+          "subflow": {
+            "nodes": [
+              {
+                "id": "a-obj-features",
+                "type": "objectNode",
+                "position": { "x": 30, "y": 300 },
+                "data": {
+                  "name": "features",
+                  "className": "RiskFeatures",
+                  "fields": [
+                    { "key": "amount", "value": "85000" },
+                    { "key": "velocity_24h", "value": "3" },
+                    { "key": "geo_mismatch", "value": "true" },
+                    { "key": "new_device", "value": "false" }
+                  ],
+                  "note": "Feature vector handed to the model."
+                }
+              },
+              {
+                "id": "a-features",
+                "type": "functionNode",
+                "position": { "x": 30, "y": 74 },
+                "data": {
+                  "variableName": "features",
+                  "functionName": "buildFeatures",
+                  "states": [
+                    {
+                      "id": "st-a-features",
+                      "name": "State 1",
+                      "parentStateKey": null,
+                      "args": [
+                        { "id": "a1", "name": "payment", "spec": "Payment", "note": "" },
+                        { "id": "a2", "name": "user", "spec": "User", "note": "" }
+                      ],
+                      "returns": [{ "id": "r1", "name": "features", "spec": "RiskFeatures", "note": "" }],
+                      "extraNote": ""
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "a-prompt",
+                "type": "functionNode",
+                "position": { "x": 330, "y": 74 },
+                "data": {
+                  "variableName": "prompt",
+                  "functionName": "buildPrompt",
+                  "states": [
+                    {
+                      "id": "st-a-prompt",
+                      "name": "State 1",
+                      "parentStateKey": null,
+                      "args": [{ "id": "a1", "name": "features", "spec": "RiskFeatures", "note": "" }],
+                      "returns": [{ "id": "r1", "name": "prompt", "spec": "Message[]", "note": "" }],
+                      "extraNote": ""
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "a-model",
+                "type": "externalNode",
+                "position": { "x": 630, "y": 74 },
+                "data": {
+                  "label": "Risk scoring model",
+                  "service": "Anthropic Claude",
+                  "description": "messages.create — returns a JSON risk verdict."
+                }
+              },
+              {
+                "id": "a-parse",
+                "type": "functionNode",
+                "position": { "x": 480, "y": 300 },
+                "data": {
+                  "variableName": "risk",
+                  "functionName": "parseScore",
+                  "states": [
+                    {
+                      "id": "st-a-parse",
+                      "name": "State 1",
+                      "parentStateKey": null,
+                      "args": [{ "id": "a1", "name": "response", "spec": "ModelResponse", "note": "" }],
+                      "returns": [{ "id": "r1", "name": "risk", "spec": "{ score, label }", "note": "" }],
+                      "extraNote": ""
+                    }
+                  ]
+                }
+              }
+            ],
+            "edges": [
+              { "id": "ae0", "source": "a-features", "target": "a-obj-features", "type": "step", "animated": true, "label": "produces" },
+              { "id": "ae1", "source": "a-features", "target": "a-prompt", "type": "step", "animated": true, "label": "features" },
+              { "id": "ae2", "source": "a-prompt", "target": "a-model", "type": "step", "animated": true, "label": "messages" },
+              { "id": "ae3", "source": "a-model", "target": "a-parse", "type": "step", "animated": true, "label": "response" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "obj-payment",
+        "type": "objectNode",
+        "position": { "x": 400, "y": 640 },
+        "data": {
+          "name": "payment",
+          "className": "Payment",
+          "fields": [
+            { "key": "reference", "value": "dpx_9f2a..." },
+            { "key": "amount", "value": "85000" },
+            { "key": "status", "value": "pending → paid" },
+            { "key": "risk_score", "value": "set by AI" }
+          ],
+          "note": "The Payment record threaded through every service."
+        }
+      },
+      {
+        "id": "db-payments",
+        "type": "databaseNode",
+        "position": { "x": 800, "y": 640 },
+        "data": {
+          "label": "payments",
+          "engine": "PostgreSQL (dockporter-be)",
+          "description": "Source of truth for payment status and risk_score."
+        }
+      }
+    ],
+    "edges": [
+      { "id": "e1", "source": "fe-checkout", "target": "be-intent", "type": "step", "animated": true, "label": "POST /payments/initiate" },
+      { "id": "e2", "source": "be-intent", "target": "ext-paystack", "type": "step", "animated": true, "label": "initialize transaction" },
+      { "id": "e3", "source": "be-intent", "target": "obj-payment", "type": "step", "animated": true, "label": "creates" },
+      { "id": "e4", "source": "ext-paystack", "target": "be-webhook", "type": "step", "animated": true, "label": "charge.success webhook" },
+      { "id": "e5", "source": "be-webhook", "target": "db-payments", "type": "step", "animated": true, "label": "UPDATE status=paid" },
+      { "id": "e6", "source": "be-webhook", "target": "ai-risk", "type": "step", "animated": true, "label": "score transaction" },
+      { "id": "e7", "source": "ai-risk", "target": "db-payments", "type": "step", "animated": true, "label": "write risk_score" }
+    ]
+  }
+}

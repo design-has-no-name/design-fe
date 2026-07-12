@@ -1,15 +1,31 @@
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
+import {
+  chatRepository,
+  discoverRepositoryFlows,
+  executeChatAction,
+  inspectRepository,
+  scanRepository,
+  scannerConfig,
+} from "./scanner/index.js";
 
 dotenv.config();
 
 const app = express();
 
-app.use(cors());
+app.use(cors({
+  origin(origin, callback) {
+    const allowed = !origin
+      || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+      || String(process.env.CODEBASE_ALLOWED_ORIGINS || "").split(",").includes(origin);
+    callback(allowed ? null : new Error("Origin is not allowed by the local scanner."), allowed);
+  },
+}));
 app.use(express.json({ limit: "1mb" }));
 
 const PORT = Number(process.env.PORT || 4000);
+const HOST = process.env.HOST || "127.0.0.1";
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
 function logSection(title, value) {
@@ -450,6 +466,227 @@ function inferZone(kind, label) {
   return "VPC";
 }
 
+function handleCodebaseError(res, error) {
+  console.error(error);
+  return res.status(error.status || 500).json({
+    error: error.message || "Codebase scan failed.",
+  });
+}
+
+app.get("/api/codebase/config", (_req, res) => {
+  res.json(scannerConfig);
+});
+
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true });
+});
+
+app.post("/api/codebase/inspect", (req, res) => {
+  try {
+    return res.json(inspectRepository(req.body?.path));
+  } catch (error) {
+    return handleCodebaseError(res, error);
+  }
+});
+
+app.post("/api/codebase/discover", (req, res) => {
+  try {
+    return res.json(discoverRepositoryFlows({
+      inputPath: req.body?.path,
+      branch: req.body?.branch,
+      query: req.body?.query,
+    }));
+  } catch (error) {
+    return handleCodebaseError(res, error);
+  }
+});
+
+app.post("/api/codebase/scan", (req, res) => {
+  try {
+    return res.json(scanRepository({
+      inputPath: req.body?.path,
+      branch: req.body?.branch,
+      query: req.body?.query,
+      flowIds: req.body?.flowIds,
+      focusSymbol: req.body?.focusSymbol,
+    }));
+  } catch (error) {
+    return handleCodebaseError(res, error);
+  }
+});
+
+// ----- Repository chat --------------------------------------------------------
+// Two layers. The scanner produces the grounded half: intent, a compact symbol
+// digest, candidate flows, and a deterministic fallback answer + diagram. When
+// GEMINI_API_KEY is set, the model PLANS the reply: it writes the answer and
+// chooses what to diagram (a flow, one function's internals, which envelopes
+// to open, or nothing) — but the diagram itself is always built by the scanner
+// from real source, so the model cannot invent nodes. Raw source code is never
+// sent; only names, signatures, and file:line locations. Without a key the
+// deterministic reply ships as-is, fully offline.
+
+async function planChatReplyWithGemini({ question, history, deterministic }) {
+  const conversation = (history || [])
+    .slice(-8, -1)
+    .map((message) => ({
+      role: message.role === "assistant" ? "model" : "user",
+      parts: [{ text: String(message.content || "").slice(0, 2000) }],
+    }));
+
+  const flowLines = (deterministic.flowsForModel || [])
+    .map(
+      (flow) =>
+        `- id: ${flow.id} | ${flow.label} [${flow.kind}] ${flow.file}:${flow.line} | ${flow.nodeCount} function(s)` +
+        (flow.databaseCount ? ` | ${flow.databaseCount} db op(s)` : "") +
+        (flow.externalCount ? ` | ${flow.externalCount} external call(s)` : "")
+    )
+    .join("\n");
+
+  const prompt = `You are the chat assistant inside Function Flow, a tool that turns a local
+codebase into grounded, foldable flow diagrams. Answer the user's question and
+decide what diagram (if any) should accompany the answer.
+
+Return ONLY valid JSON, no markdown, in exactly this shape:
+{
+  "answer": "plain text, under 180 words, grounded in the digest below",
+  "diagram": {
+    "kind": "flow" | "focus" | "none",
+    "flowIds": ["id-from-the-flow-list"],
+    "focusSymbol": "functionName",
+    "open": ["functionName"]
+  }
+}
+
+How to choose the diagram:
+- "focus" + focusSymbol: the user asks about ONE function's internals or a
+  specific behaviour that starts inside one function ("what happens inside X",
+  "how does X work", follow-ups like "go deeper into X").
+- "flow" + flowIds (1-3 ids from the flow list): the user asks about an
+  end-to-end behaviour, an entrypoint, or a comparison of flows.
+- "none": greetings, meta questions, or when no listed flow/function relates
+  to the question. Prefer a diagram when one genuinely helps.
+- "open": names of folded functions the user specifically cares about, so
+  their envelopes render already opened. Use sparingly (0-3 names).
+- Only use function names and flow ids that literally appear below. Never invent.
+
+Answer rules: be specific — name functions and file:line locations from the
+digest. Refer to the attached diagram when there is one. If the digest cannot
+answer, say exactly what is missing. Plain text only.
+
+Repository digest:
+${deterministic.context}
+
+Available flows (for "flow" diagrams):
+${flowLines || "(none discovered)"}
+
+Deterministic draft you may improve on (keep factual claims consistent):
+${deterministic.answer}
+
+User question: ${question}`;
+
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": process.env.GEMINI_API_KEY,
+      },
+      body: JSON.stringify({
+        contents: [...conversation, { role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          response_mime_type: "application/json",
+          temperature: 0.3,
+          // Thinking tokens count against the output budget on 2.5 models and
+          // can truncate the JSON; this is a routing call, not a hard problem.
+          maxOutputTokens: 2048,
+          thinkingConfig: { thinkingBudget: 0 },
+        },
+      }),
+    }
+  );
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data?.error?.message || "Gemini API error.");
+  }
+  const text = data?.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("").trim();
+  if (!text) throw new Error("Gemini returned an empty reply.");
+  return safeJsonParse(text);
+}
+
+app.post("/api/chat", async (req, res) => {
+  try {
+    const { path: repoPath, branch, messages } = req.body || {};
+    const question = [...(messages || [])].reverse().find((message) => message.role === "user")?.content;
+    if (!repoPath || !question) {
+      return res.status(400).json({ error: "path and at least one user message are required." });
+    }
+
+    const deterministic = chatRepository({ inputPath: repoPath, branch, question });
+
+    let content = deterministic.answer;
+    let diagrams = deterministic.payload ? [deterministic.payload] : [];
+    let intent = deterministic.intent;
+    let refined = false;
+    let warning = "";
+
+    if (process.env.GEMINI_API_KEY) {
+      try {
+        let plan = null;
+        let lastError = null;
+        for (let attempt = 0; attempt < 2 && !plan; attempt += 1) {
+          try {
+            plan = await planChatReplyWithGemini({ question, history: messages, deterministic });
+          } catch (error) {
+            lastError = error;
+          }
+        }
+        if (!plan) throw lastError;
+        if (plan?.answer) {
+          content = String(plan.answer);
+          refined = true;
+        }
+        const requested = plan?.diagram || {};
+        if (requested.kind === "none") {
+          diagrams = [];
+          intent = "answer";
+        } else if (requested.kind === "focus" || requested.kind === "flow") {
+          const built = executeChatAction({
+            inputPath: repoPath,
+            branch,
+            question,
+            action: {
+              kind: requested.kind,
+              flowIds: requested.flowIds,
+              focusSymbol: requested.focusSymbol,
+              open: requested.open,
+            },
+          });
+          if (built) {
+            diagrams = [built];
+            intent = requested.kind;
+          }
+        }
+      } catch (error) {
+        console.error("[chat] Gemini planning failed, using deterministic reply:", error.message);
+        warning = `AI unavailable (${error.message}) — this is the grounded local answer instead.`;
+      }
+    }
+
+    return res.json({
+      role: "assistant",
+      content,
+      diagrams,
+      intent,
+      matches: deterministic.matches,
+      refined,
+      warning,
+    });
+  } catch (error) {
+    return handleCodebaseError(res, error);
+  }
+});
+
 app.post("/api/generate-flow", async (req, res) => {
   try {
     const { message, currentNodes, currentEdges } = req.body;
@@ -523,6 +760,6 @@ app.post("/api/generate-flow", async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT}`);
+app.listen(PORT, HOST, () => {
+  console.log(`Server running on http://${HOST}:${PORT}`);
 });

@@ -1,0 +1,279 @@
+{
+  "name": "Payment #118 — PROPOSED (suspend at payment, webhook resumes same agent)",
+  "document": {
+    "expandedNodeIds": ["prop-agent-turn", "prop-webhook"],
+    "animation": {
+      "speedMs": 1100,
+      "sequence": [
+        "prop-fe-chat",
+        "prop-agent-turn",
+        "prop-sf-paytool",
+        "prop-sf-event",
+        "prop-modal",
+        "prop-sf-await",
+        "prop-sf-ticket",
+        "prop-db-session",
+        "prop-provider",
+        "prop-webhook",
+        "prop-wf-read",
+        "prop-wf-resume",
+        "prop-sf-book",
+        "prop-db-shipments"
+      ]
+    },
+    "selectedStateByNodeId": {
+      "prop-agent-turn": "st-prop-agent-turn",
+      "prop-webhook": "st-prop-webhook",
+      "prop-sf-paytool": "st-prop-sf-paytool",
+      "prop-sf-await": "st-prop-sf-await",
+      "prop-sf-book": "st-prop-sf-book",
+      "prop-wf-read": "st-prop-wf-read",
+      "prop-wf-resume": "st-prop-wf-resume"
+    },
+    "nodes": [
+      {
+        "id": "prop-fe-chat",
+        "type": "externalNode",
+        "position": { "x": 40, "y": 180 },
+        "data": {
+          "label": "Chat UI",
+          "service": "dockie-FE",
+          "description": "User asks to book a shipment and pay."
+        }
+      },
+      {
+        "id": "prop-agent-turn",
+        "type": "functionNode",
+        "position": { "x": 400, "y": 120 },
+        "data": {
+          "variableName": "turn",
+          "functionName": "runAgentTurn",
+          "states": [
+            {
+              "id": "st-prop-agent-turn",
+              "name": "dockporter-ai (ADK2) — one continuous flow",
+              "parentStateKey": null,
+              "args": [
+                { "id": "a1", "name": "message", "spec": "string", "note": "'book + pay for my shipment'" }
+              ],
+              "returns": [
+                { "id": "r1", "name": "shipment", "spec": "Shipment", "note": "Agent finishes its OWN booking after resume." }
+              ],
+              "extraNote": "The invocation stays alive: show modal (normal tool) → PAUSE on a separate wait tool → webhook resumes THIS agent → agent continues into booking. Double-click to see the inner steps."
+            }
+          ],
+          "subflow": {
+            "nodes": [
+              {
+                "id": "prop-sf-paytool",
+                "type": "functionNode",
+                "position": { "x": 30, "y": 74 },
+                "data": {
+                  "variableName": "event",
+                  "functionName": "open_payment_modal",
+                  "states": [
+                    {
+                      "id": "st-prop-sf-paytool",
+                      "name": "FunctionTool — STAYS NORMAL (verified works)",
+                      "parentStateKey": null,
+                      "args": [{ "id": "a1", "name": "quote", "spec": "Quote", "note": "" }],
+                      "returns": [{ "id": "r1", "name": "payment_event", "spec": "PaymentEvent", "note": "Normal tool → result reaches the browser, modal shows." }],
+                      "extraNote": "Unchanged from today. Because it is NOT long-running, the bridge emits its TOOL_CALL_RESULT and the modal payload goes out."
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "prop-sf-event",
+                "type": "objectNode",
+                "position": { "x": 330, "y": 74 },
+                "data": {
+                  "name": "payment_event",
+                  "className": "PaymentEvent",
+                  "fields": [
+                    { "key": "type", "value": "payment_event" },
+                    { "key": "payment_url", "value": "https://provider/pay/..." }
+                  ],
+                  "note": "Reaches the browser — modal opens."
+                }
+              },
+              {
+                "id": "prop-sf-await",
+                "type": "functionNode",
+                "position": { "x": 30, "y": 300 },
+                "data": {
+                  "variableName": "_",
+                  "functionName": "await_payment_completion",
+                  "states": [
+                    {
+                      "id": "st-prop-sf-await",
+                      "name": "LongRunningFunctionTool → PAUSE",
+                      "parentStateKey": null,
+                      "args": [{ "id": "a1", "name": "reference", "spec": "string", "note": "" }],
+                      "returns": [{ "id": "r1", "name": "_", "spec": "placeholder", "note": "Bridge drops a long-running tool's return — but nothing rides on it, so nothing is lost." }],
+                      "extraNote": "The dedicated pause step. Emits long_running_tool_ids and freezes the agent (LRO pause verified live). No modal rides on this return, so the bridge dropping it is harmless. event_translator.py:~366 filters LRO results out of the result path."
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "prop-sf-ticket",
+                "type": "variableNode",
+                "position": { "x": 330, "y": 300 },
+                "data": {
+                  "name": "long_running_tool_ids",
+                  "valueType": "interrupt ticket",
+                  "value": "lro_...",
+                  "note": "The freeze ticket. The webhook posts a function_response for THIS id to resume."
+                }
+              },
+              {
+                "id": "prop-sf-book",
+                "type": "functionNode",
+                "position": { "x": 180, "y": 540 },
+                "data": {
+                  "variableName": "shipment",
+                  "functionName": "create_shipment_unified",
+                  "states": [
+                    {
+                      "id": "st-prop-sf-book",
+                      "name": "runs AFTER resume — inside the SAME agent",
+                      "parentStateKey": null,
+                      "args": [{ "id": "a1", "name": "draft", "spec": "ShipmentDraft", "note": "" }],
+                      "returns": [{ "id": "r1", "name": "shipment", "spec": "Shipment", "note": "" }],
+                      "extraNote": "Same booking call as today, but the AGENT owns it now — no webhook re-implementation, no 'type create my shipment' fallback."
+                    }
+                  ]
+                }
+              }
+            ],
+            "edges": [
+              { "id": "prop-ie1", "source": "prop-sf-paytool", "target": "prop-sf-event", "type": "step", "animated": true, "label": "returns payment_event → modal OUT" },
+              { "id": "prop-ie2", "source": "prop-sf-paytool", "target": "prop-sf-await", "type": "step", "animated": true, "label": "model chains wait tool (RISK: must chain)" },
+              { "id": "prop-ie3", "source": "prop-sf-await", "target": "prop-sf-ticket", "type": "step", "animated": true, "label": "holds freeze ticket" },
+              { "id": "prop-ie4", "source": "prop-sf-await", "target": "prop-sf-book", "type": "step", "animated": true, "label": "on resume → continue booking" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "prop-modal",
+        "type": "externalNode",
+        "position": { "x": 400, "y": 500 },
+        "data": {
+          "label": "Payment modal",
+          "service": "Browser",
+          "description": "Shown from the NORMAL payment tool — works (verified).",
+          "note": "Modal goes out before the pause, so no deadlock."
+        }
+      },
+      {
+        "id": "prop-provider",
+        "type": "externalNode",
+        "position": { "x": 780, "y": 500 },
+        "data": {
+          "label": "Payment Provider",
+          "service": "Paystack",
+          "description": "User pays. Then calls our webhook — while the agent stays frozen."
+        }
+      },
+      {
+        "id": "prop-webhook",
+        "type": "functionNode",
+        "position": { "x": 1160, "y": 120 },
+        "data": {
+          "variableName": "_",
+          "functionName": "resumePausedAgent",
+          "states": [
+            {
+              "id": "st-prop-webhook",
+              "name": "webhook — now just a waker",
+              "parentStateKey": null,
+              "args": [{ "id": "a1", "name": "event", "spec": "WebhookEvent", "note": "charge.success" }],
+              "returns": [{ "id": "r1", "name": "_", "spec": "void", "note": "" }],
+              "extraNote": "No booking logic here anymore. It looks up the freeze ticket and hands back the answer; the booking happens inside the resumed agent. Double-click to see the inner steps."
+            }
+          ],
+          "subflow": {
+            "nodes": [
+              {
+                "id": "prop-wf-read",
+                "type": "functionNode",
+                "position": { "x": 30, "y": 74 },
+                "data": {
+                  "variableName": "ticket",
+                  "functionName": "read_interrupt_id",
+                  "states": [
+                    {
+                      "id": "st-prop-wf-read",
+                      "name": "State 1",
+                      "parentStateKey": null,
+                      "args": [{ "id": "a1", "name": "session", "spec": "State", "note": "" }],
+                      "returns": [{ "id": "r1", "name": "ticket", "spec": "long_running_tool_ids", "note": "" }],
+                      "extraNote": "Reads the interrupt id saved when the agent paused."
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "prop-wf-resume",
+                "type": "functionNode",
+                "position": { "x": 330, "y": 74 },
+                "data": {
+                  "variableName": "_",
+                  "functionName": "post_function_response",
+                  "states": [
+                    {
+                      "id": "st-prop-wf-resume",
+                      "name": "the resume call",
+                      "parentStateKey": null,
+                      "args": [
+                        { "id": "a1", "name": "ticket", "spec": "long_running_tool_ids", "note": "" },
+                        { "id": "a2", "name": "payment_result", "spec": "{ paid: true }", "note": "" }
+                      ],
+                      "returns": [{ "id": "r1", "name": "_", "spec": "void", "note": "" }],
+                      "extraNote": "Posts a function_response for the ticket → unfreezes the wait tool → the agent continues into booking. SAME freeze button as the workflow-graph pause node (_workflow_hitl_utils.py)."
+                    }
+                  ]
+                }
+              }
+            ],
+            "edges": [
+              { "id": "prop-we1", "source": "prop-wf-read", "target": "prop-wf-resume", "type": "step", "animated": true, "label": "interrupt id" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "prop-db-session",
+        "type": "databaseNode",
+        "position": { "x": 780, "y": 720 },
+        "data": {
+          "label": "ADK session state",
+          "engine": "session:pending_shipment + interrupt id",
+          "description": "Holds the paused invocation's ticket so the webhook can resume it."
+        }
+      },
+      {
+        "id": "prop-db-shipments",
+        "type": "databaseNode",
+        "position": { "x": 1160, "y": 720 },
+        "data": {
+          "label": "shipments",
+          "engine": "PostgreSQL (dockporter-be)",
+          "description": "Booking written by the RESUMED agent — not the webhook."
+        }
+      }
+    ],
+    "edges": [
+      { "id": "prop-e1", "source": "prop-fe-chat", "target": "prop-agent-turn", "type": "step", "animated": true, "label": "book + pay" },
+      { "id": "prop-e2", "source": "prop-agent-turn", "target": "prop-modal", "type": "step", "animated": true, "label": "payment_event (normal tool — modal shows)" },
+      { "id": "prop-e3", "source": "prop-agent-turn", "target": "prop-db-session", "type": "step", "animated": true, "label": "save pending_shipment + interrupt id, then PAUSE" },
+      { "id": "prop-e4", "source": "prop-modal", "target": "prop-provider", "type": "step", "animated": true, "label": "user pays" },
+      { "id": "prop-e5", "source": "prop-provider", "target": "prop-webhook", "type": "step", "animated": true, "label": "payment webhook (charge.success)" },
+      { "id": "prop-e6", "source": "prop-webhook", "target": "prop-db-session", "type": "step", "animated": true, "label": "read interrupt id" },
+      { "id": "prop-e7", "source": "prop-webhook", "target": "prop-agent-turn", "type": "step", "animated": true, "label": "RESUME: post function_response → wakes the SAME paused agent" },
+      { "id": "prop-e8", "source": "prop-agent-turn", "target": "prop-db-shipments", "type": "step", "animated": true, "label": "create_shipment_unified (inside resumed agent)" }
+    ]
+  }
+}

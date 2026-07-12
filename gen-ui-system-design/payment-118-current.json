@@ -1,0 +1,290 @@
+{
+  "name": "Payment #118 — CURRENT (agent ends, webhook re-does booking)",
+  "document": {
+    "expandedNodeIds": ["cur-agent-turn", "cur-webhook"],
+    "animation": {
+      "speedMs": 1000,
+      "sequence": [
+        "cur-fe-chat",
+        "cur-agent-turn",
+        "cur-sf-paytool",
+        "cur-sf-event",
+        "cur-sf-persist",
+        "cur-sf-end",
+        "cur-db-session",
+        "cur-modal",
+        "cur-provider",
+        "cur-webhook",
+        "cur-wf-read",
+        "cur-wf-create",
+        "cur-wf-fail",
+        "cur-db-shipments",
+        "cur-chat-retry"
+      ]
+    },
+    "selectedStateByNodeId": {
+      "cur-agent-turn": "st-cur-agent-turn",
+      "cur-webhook": "st-cur-webhook",
+      "cur-sf-paytool": "st-cur-sf-paytool",
+      "cur-sf-persist": "st-cur-sf-persist",
+      "cur-wf-read": "st-cur-wf-read",
+      "cur-wf-create": "st-cur-wf-create",
+      "cur-wf-fail": "st-cur-wf-fail"
+    },
+    "nodes": [
+      {
+        "id": "cur-fe-chat",
+        "type": "externalNode",
+        "position": { "x": 40, "y": 160 },
+        "data": {
+          "label": "Chat UI",
+          "service": "dockie-FE",
+          "description": "User asks to book a shipment and pay.",
+          "note": "Also the surface that receives the injected 'type create my shipment' fallback message."
+        }
+      },
+      {
+        "id": "cur-agent-turn",
+        "type": "functionNode",
+        "position": { "x": 400, "y": 120 },
+        "data": {
+          "variableName": "turn",
+          "functionName": "runAgentTurn",
+          "states": [
+            {
+              "id": "st-cur-agent-turn",
+              "name": "dockporter-ai (ADK2)",
+              "parentStateKey": null,
+              "args": [
+                { "id": "a1", "name": "message", "spec": "string", "note": "'book + pay for my shipment'" }
+              ],
+              "returns": [
+                { "id": "r1", "name": "payment_event", "spec": "PaymentEvent", "note": "Carries the modal payload; turn then ENDS." }
+              ],
+              "extraNote": "The agent turn calls the payment tool, returns a payment_event (opens the modal), saves state, then the turn is OVER. The agent does NOT finish the booking — the webhook does that later. Double-click to see the inner steps."
+            }
+          ],
+          "subflow": {
+            "nodes": [
+              {
+                "id": "cur-sf-paytool",
+                "type": "functionNode",
+                "position": { "x": 30, "y": 74 },
+                "data": {
+                  "variableName": "event",
+                  "functionName": "open_payment_modal",
+                  "states": [
+                    {
+                      "id": "st-cur-sf-paytool",
+                      "name": "FunctionTool (normal)",
+                      "parentStateKey": null,
+                      "args": [{ "id": "a1", "name": "quote", "spec": "Quote", "note": "" }],
+                      "returns": [{ "id": "r1", "name": "payment_event", "spec": "PaymentEvent", "note": "Modal payload rides on the return value." }],
+                      "extraNote": "Normal tool. Also writes session:payment_data to state — verified payment_flows.py:329."
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "cur-sf-event",
+                "type": "objectNode",
+                "position": { "x": 330, "y": 74 },
+                "data": {
+                  "name": "payment_event",
+                  "className": "PaymentEvent",
+                  "fields": [
+                    { "key": "type", "value": "payment_event" },
+                    { "key": "payment_url", "value": "https://provider/pay/..." },
+                    { "key": "reference", "value": "dpx_..." }
+                  ],
+                  "note": "Returned to the browser to open the modal."
+                }
+              },
+              {
+                "id": "cur-sf-persist",
+                "type": "functionNode",
+                "position": { "x": 30, "y": 300 },
+                "data": {
+                  "variableName": "_",
+                  "functionName": "save_pending_shipment",
+                  "states": [
+                    {
+                      "id": "st-cur-sf-persist",
+                      "name": "State 1",
+                      "parentStateKey": null,
+                      "args": [{ "id": "a1", "name": "shipment_draft", "spec": "object", "note": "" }],
+                      "returns": [{ "id": "r1", "name": "_", "spec": "void", "note": "" }],
+                      "extraNote": "Writes session:pending_shipment so the webhook can rebuild the booking later."
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "cur-sf-end",
+                "type": "variableNode",
+                "position": { "x": 330, "y": 300 },
+                "data": {
+                  "name": "turn_status",
+                  "valueType": "control",
+                  "value": "ENDED — agent stops",
+                  "note": "No pause. The invocation is finished here; nothing is left running to resume."
+                }
+              }
+            ],
+            "edges": [
+              { "id": "cur-ie1", "source": "cur-sf-paytool", "target": "cur-sf-event", "type": "step", "animated": true, "label": "returns payment_event" },
+              { "id": "cur-ie2", "source": "cur-sf-paytool", "target": "cur-sf-persist", "type": "step", "animated": true, "label": "save state" },
+              { "id": "cur-ie3", "source": "cur-sf-persist", "target": "cur-sf-end", "type": "step", "animated": true, "label": "turn ends" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "cur-modal",
+        "type": "externalNode",
+        "position": { "x": 400, "y": 460 },
+        "data": {
+          "label": "Payment modal",
+          "service": "Browser",
+          "description": "Opened from the payment_event after the turn ended.",
+          "note": "Works today because the payment tool is a normal tool — its return reaches the browser."
+        }
+      },
+      {
+        "id": "cur-provider",
+        "type": "externalNode",
+        "position": { "x": 760, "y": 460 },
+        "data": {
+          "label": "Payment Provider",
+          "service": "Paystack",
+          "description": "User pays. Asynchronous — seconds to minutes. Then calls our webhook."
+        }
+      },
+      {
+        "id": "cur-webhook",
+        "type": "functionNode",
+        "position": { "x": 1120, "y": 120 },
+        "data": {
+          "variableName": "result",
+          "functionName": "_trigger_auto_booking",
+          "states": [
+            {
+              "id": "st-cur-webhook",
+              "name": "webhook_router.py:404 (verified)",
+              "parentStateKey": null,
+              "args": [{ "id": "a1", "name": "event", "spec": "WebhookEvent", "note": "charge.success" }],
+              "returns": [{ "id": "r1", "name": "result", "spec": "{ ok }", "note": "" }],
+              "extraNote": "A SEPARATE entry point that re-implements booking from saved state. This is the duplicated logic #118 wants to remove. Double-click to see the inner steps."
+            }
+          ],
+          "subflow": {
+            "nodes": [
+              {
+                "id": "cur-wf-read",
+                "type": "functionNode",
+                "position": { "x": 30, "y": 74 },
+                "data": {
+                  "variableName": "pending",
+                  "functionName": "read_pending_shipment",
+                  "states": [
+                    {
+                      "id": "st-cur-wf-read",
+                      "name": "webhook_router.py:519 (verified)",
+                      "parentStateKey": null,
+                      "args": [{ "id": "a1", "name": "session", "spec": "State", "note": "" }],
+                      "returns": [{ "id": "r1", "name": "pending", "spec": "ShipmentDraft", "note": "from session:pending_shipment" }],
+                      "extraNote": "Reads the draft the agent left behind in state."
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "cur-wf-create",
+                "type": "functionNode",
+                "position": { "x": 330, "y": 74 },
+                "data": {
+                  "variableName": "shipment",
+                  "functionName": "create_shipment_unified",
+                  "states": [
+                    {
+                      "id": "st-cur-wf-create",
+                      "name": "State 1",
+                      "parentStateKey": null,
+                      "args": [{ "id": "a1", "name": "pending", "spec": "ShipmentDraft", "note": "" }],
+                      "returns": [{ "id": "r1", "name": "shipment", "spec": "Shipment", "note": "" }],
+                      "extraNote": "The booking call — invoked HERE by the webhook, not by the agent."
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "cur-wf-fail",
+                "type": "functionNode",
+                "position": { "x": 330, "y": 300 },
+                "data": {
+                  "variableName": "_",
+                  "functionName": "_inject_auto_booking_failure_message",
+                  "states": [
+                    {
+                      "id": "st-cur-wf-fail",
+                      "name": "fallback (verified)",
+                      "parentStateKey": null,
+                      "args": [{ "id": "a1", "name": "error", "spec": "Error", "note": "" }],
+                      "returns": [{ "id": "r1", "name": "_", "spec": "void", "note": "" }],
+                      "extraNote": "On failure, injects a 'type create my shipment' message back into the chat. The fragile fallback."
+                    }
+                  ]
+                }
+              }
+            ],
+            "edges": [
+              { "id": "cur-we1", "source": "cur-wf-read", "target": "cur-wf-create", "type": "step", "animated": true, "label": "pending_shipment" },
+              { "id": "cur-we2", "source": "cur-wf-create", "target": "cur-wf-fail", "type": "step", "animated": true, "label": "if booking fails" }
+            ]
+          }
+        }
+      },
+      {
+        "id": "cur-db-session",
+        "type": "databaseNode",
+        "position": { "x": 760, "y": 700 },
+        "data": {
+          "label": "ADK session state",
+          "engine": "session:pending_shipment + session:payment_data",
+          "description": "The hand-off channel between the agent turn and the webhook."
+        }
+      },
+      {
+        "id": "cur-db-shipments",
+        "type": "databaseNode",
+        "position": { "x": 1120, "y": 700 },
+        "data": {
+          "label": "shipments",
+          "engine": "PostgreSQL (dockporter-be)",
+          "description": "Booking written by the webhook."
+        }
+      },
+      {
+        "id": "cur-chat-retry",
+        "type": "externalNode",
+        "position": { "x": 40, "y": 520 },
+        "data": {
+          "label": "Chat UI (new turn)",
+          "service": "dockie-FE",
+          "description": "Receives the injected 'type create my shipment' message on booking failure.",
+          "note": "A fresh turn — not the original message. This is the fragile fallback that #118 removes."
+        }
+      }
+    ],
+    "edges": [
+      { "id": "cur-e1", "source": "cur-fe-chat", "target": "cur-agent-turn", "type": "step", "animated": true, "label": "book + pay" },
+      { "id": "cur-e2", "source": "cur-agent-turn", "target": "cur-modal", "type": "step", "animated": true, "label": "returns payment_event → modal opens, turn ENDS" },
+      { "id": "cur-e3", "source": "cur-agent-turn", "target": "cur-db-session", "type": "step", "animated": true, "label": "save pending_shipment + payment_data" },
+      { "id": "cur-e4", "source": "cur-modal", "target": "cur-provider", "type": "step", "animated": true, "label": "user pays" },
+      { "id": "cur-e5", "source": "cur-provider", "target": "cur-webhook", "type": "step", "animated": true, "label": "payment webhook (charge.success)" },
+      { "id": "cur-e6", "source": "cur-webhook", "target": "cur-db-session", "type": "step", "animated": true, "label": "read pending_shipment" },
+      { "id": "cur-e7", "source": "cur-webhook", "target": "cur-db-shipments", "type": "step", "animated": true, "label": "create_shipment_unified (webhook does the booking)" },
+      { "id": "cur-e8", "source": "cur-webhook", "target": "cur-chat-retry", "type": "step", "animated": true, "label": "on fail: inject 'type create my shipment'" }
+    ]
+  }
+}
