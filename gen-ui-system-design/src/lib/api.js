@@ -40,4 +40,6 @@ export const api = {
   launchEventsUrl: (sessionId) =>
     `${codebaseApiBase}/api/launch/events?sessionId=${encodeURIComponent(sessionId)}`,
 
+  design: ({ instruction, document, path, branch, ground }) =>
+    post("/api/design", { instruction, document, path, branch, ground }),
 };
