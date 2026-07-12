@@ -264,28 +264,49 @@ function makeSupabaseStore(client) {
 
 let backendPromise = null;
 
+// Probing an unreachable Supabase host costs seconds (DNS + TLS) on every page
+// load. Remember a failed probe per URL so later loads start instantly on local
+// storage; clearing this key (or changing the URL) makes it probe again.
+const PROBE_CACHE_KEY = "function-flow:backend-probe";
+
+function cachedProbeFailed(url) {
+  try {
+    return localStorage.getItem(PROBE_CACHE_KEY) === url;
+  } catch {
+    return false;
+  }
+}
+
+function rememberProbeFailed(url) {
+  try {
+    localStorage.setItem(PROBE_CACHE_KEY, url);
+  } catch {
+    // storage unavailable — just probe again next time
+  }
+}
+
 async function resolveBackend() {
   if (!backendPromise) {
     backendPromise = (async () => {
-      if (supabaseUrl && supabaseKey) {
+      if (supabaseUrl && supabaseKey && !cachedProbeFailed(supabaseUrl)) {
         try {
           const client = createClient(supabaseUrl, supabaseKey);
-          // Unreachable hosts can take seconds to fail DNS; don't hold the
-          // whole app hostage — fall back to local storage quickly.
+          // Never hold the UI hostage waiting on a host that may not exist.
           const { error } = await Promise.race([
             client.from("tabs").select("id").limit(1),
             new Promise((resolve) =>
-              setTimeout(() => resolve({ error: { message: "probe timed out" } }), 2500)
+              setTimeout(() => resolve({ error: { message: "probe timed out" } }), 1500)
             ),
           ]);
           if (!error) return makeSupabaseStore(client);
           console.warn(
-            "[store] Supabase is configured but the v2 schema is missing (run supabase/schema.sql). Using local storage.",
+            "[store] Supabase is configured but unreachable or missing the v2 schema (run supabase/schema.sql). Using local storage.",
             error.message
           );
         } catch (error) {
           console.warn("[store] Supabase unreachable; using local storage.", error?.message);
         }
+        rememberProbeFailed(supabaseUrl);
       }
       return localStore;
     })();

@@ -44,15 +44,15 @@ export default function HomePage() {
     [projects, activeWorkspaceId]
   );
 
-  // The codeflow launcher was pointed at a repo that has no project yet:
-  // offer a one-click start.
+  // The repo the codeflow launcher was pointed at. Always offered — opening the
+  // project you already made for it, and still able to start another.
   const launcherProject = projects.find((project) => project.repo_path === launcherPath);
-  const showQuickStart = launcherPath && !launcherProject;
 
   async function openRepoAsProject(repoPath) {
-    const name = repoPath.split("/").filter(Boolean).at(-1) || "New project";
+    const base = repoPath.split("/").filter(Boolean).at(-1) || "New project";
+    const existing = projects.filter((project) => project.repo_path === repoPath).length;
     const project = await store.createProject({
-      name,
+      name: existing ? `${base} ${existing + 1}` : base,
       workspace_id: activeWorkspaceId || workspaces[0]?.id || null,
       repo_path: repoPath,
     });
@@ -132,15 +132,31 @@ export default function HomePage() {
       </aside>
 
       <main className="home-main">
-        {showQuickStart && (
+        {launcherPath && (
           <div className="quick-start">
             <div>
-              <strong>Start with {launcherPath.split("/").filter(Boolean).at(-1)}</strong>
+              <strong>
+                {launcherProject ? "Open" : "Start with"}{" "}
+                {launcherPath.split("/").filter(Boolean).at(-1)}
+              </strong>
               <small>{launcherPath}</small>
             </div>
-            <button className="active" onClick={() => void openRepoAsProject(launcherPath)}>
-              Create project
-            </button>
+            <div className="panel-actions">
+              {launcherProject && (
+                <button
+                  className="active"
+                  onClick={() => navigate(`/project/${launcherProject.id}`)}
+                >
+                  Open project
+                </button>
+              )}
+              <button
+                className={launcherProject ? "" : "active"}
+                onClick={() => void openRepoAsProject(launcherPath)}
+              >
+                {launcherProject ? "New project" : "Create project"}
+              </button>
+            </div>
           </div>
         )}
 
