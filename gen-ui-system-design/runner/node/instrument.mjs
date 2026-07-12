@@ -68,9 +68,59 @@ function paramCaptures(params, t) {
   return t.objectExpression(properties);
 }
 
+// Names of top-level functions in this module, so the runner can invoke even the
+// ones the module never exports.
+function topLevelFunctionNames(programPath, t) {
+  const names = new Set();
+  for (const statement of programPath.node.body) {
+    const declaration = t.isExportNamedDeclaration(statement) || t.isExportDefaultDeclaration(statement)
+      ? statement.declaration
+      : statement;
+    if (t.isFunctionDeclaration(declaration) && declaration.id?.name) {
+      names.add(declaration.id.name);
+    } else if (t.isVariableDeclaration(declaration)) {
+      for (const declarator of declaration.declarations) {
+        if (
+          t.isIdentifier(declarator.id) &&
+          (t.isArrowFunctionExpression(declarator.init) || t.isFunctionExpression(declarator.init))
+        ) {
+          names.add(declarator.id.name);
+        }
+      }
+    }
+  }
+  return [...names];
+}
+
 function instrumentPlugin(relativeFile) {
   return ({ types: t }) => ({
     visitor: {
+      Program: {
+        exit(programPath) {
+          if (programPath.node.__ffRegistered) return;
+          programPath.node.__ffRegistered = true;
+          const names = topLevelFunctionNames(programPath, t);
+          if (!names.length) return;
+          programPath.pushContainer(
+            "body",
+            t.expressionStatement(
+              t.logicalExpression(
+                "&&",
+                t.identifier("__ffRegisterInternals"),
+                t.callExpression(t.identifier("__ffRegisterInternals"), [
+                  t.stringLiteral(relativeFile),
+                  t.objectExpression(
+                    names.map((name) =>
+                      t.objectProperty(t.identifier(name), t.identifier(name), false, true)
+                    )
+                  ),
+                ])
+              )
+            )
+          );
+        },
+      },
+
       Function(path) {
         if (path.node.__ffInstrumented) return;
         path.node.__ffInstrumented = true;

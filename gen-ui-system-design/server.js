@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
+import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -20,6 +21,13 @@ import {
   startAttachSession,
   stopAttachSession,
 } from "./runner/attach.mjs";
+import {
+  getLaunchSession,
+  launchSessionSummary,
+  startLaunchSession,
+  stopLaunchSession,
+} from "./runner/launch.mjs";
+import { applyOperations, buildDesignPrompt } from "./design/agent.js";
 
 dotenv.config();
 
@@ -537,6 +545,16 @@ const RUN_TIMEOUT_DEFAULT = 30000;
 const RUN_TIMEOUT_MAX = 120000;
 const NODE_RUN_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts"]);
 
+// Prefer the project's own virtualenv over whatever python3 is on PATH.
+function pythonFor(root) {
+  if (process.env.FF_PYTHON) return process.env.FF_PYTHON;
+  for (const candidate of [".venv/bin/python", "venv/bin/python", ".venv/Scripts/python.exe"]) {
+    const absolute = path.join(root, candidate);
+    if (fs.existsSync(absolute)) return absolute;
+  }
+  return "python3";
+}
+
 app.post("/api/run", async (req, res) => {
   try {
     const { path: repoPath, branch, file, fn, args = [], timeoutMs, confirm } = req.body || {};
@@ -564,7 +582,7 @@ app.post("/api/run", async (req, res) => {
     let commandArgs;
     const harnessArgs = ["--root", root, "--file", file, "--fn", fn, "--args", JSON.stringify(args)];
     if (extension === ".py") {
-      command = process.env.FF_PYTHON || "python3";
+      command = pythonFor(root);
       commandArgs = [path.join(RUNNER_DIR, "python", "harness.py"), ...harnessArgs];
     } else if (NODE_RUN_EXTENSIONS.has(extension)) {
       command = process.execPath;
@@ -703,6 +721,180 @@ app.get("/api/attach/events", (req, res) => {
     session.emitter.off("event", onEvent);
     session.emitter.off("status", onStatus);
   });
+});
+
+// ----- Design agent -------------------------------------------------------------------
+// Generative counterpart to the chat: instead of explaining existing code, it
+// creates and edits diagrams on the canvas. The model returns operations, not a
+// whole document, and every operation is validated before it touches the canvas
+// (see design/agent.js) — so a bad response can add nothing worse than nothing.
+
+app.post("/api/design", async (req, res) => {
+  try {
+    const { instruction, document, path: repoPath, branch, ground } = req.body || {};
+    if (!instruction || typeof instruction !== "string") {
+      return res.status(400).json({ error: "instruction is required." });
+    }
+    if (!process.env.GEMINI_API_KEY) {
+      return res.status(400).json({
+        error: "The design agent needs GEMINI_API_KEY in .env (the rest of the app works without it).",
+      });
+    }
+
+    // Optional grounding: let the design borrow real names from the codebase.
+    let grounding = "";
+    if (ground && repoPath) {
+      try {
+        const digest = chatRepository({ inputPath: repoPath, branch, question: instruction });
+        grounding = digest.context?.slice(0, 4000) || "";
+      } catch {
+        grounding = "";
+      }
+    }
+
+    const prompt = buildDesignPrompt({ instruction, document: document || { nodes: [], edges: [] }, grounding });
+
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": process.env.GEMINI_API_KEY,
+        },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: {
+            response_mime_type: "application/json",
+            temperature: 0.4,
+            maxOutputTokens: 8192,
+            thinkingConfig: { thinkingBudget: 0 },
+          },
+        }),
+      }
+    );
+    const data = await response.json();
+    if (!response.ok) {
+      return res.status(response.status).json({
+        error: data?.error?.message || "Gemini API error.",
+      });
+    }
+    const text = data?.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("").trim();
+    if (!text) return res.status(502).json({ error: "The design agent returned an empty response." });
+
+    const plan = safeJsonParse(text);
+    const result = applyOperations(document || { nodes: [], edges: [] }, plan.operations || []);
+
+    return res.json({
+      summary: plan.summary || "Updated the canvas.",
+      document: result.document,
+      applied: result.applied,
+      rejected: result.rejected,
+      operations: (plan.operations || []).length,
+    });
+  } catch (error) {
+    console.error("[design]", error);
+    return res.status(500).json({ error: error.message || "The design agent failed." });
+  }
+});
+
+// ----- Harness-launch (Mode C) -------------------------------------------------------
+// Start the project's own entry point THROUGH the instrumentation, then stream
+// everything it does. Richer than attach (return values, durations, per-request
+// grouping) at the cost of restarting the app under us.
+
+function sseStream(res, session, mapEvent = (event) => event) {
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+  });
+  const write = (payload) => res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  for (const event of session.events) write(mapEvent(event));
+  const onEvent = (event) => write(mapEvent(event));
+  const onStatus = (status) => write({ kind: "status", status });
+  session.emitter.on("event", onEvent);
+  session.emitter.on("status", onStatus);
+  const heartbeat = setInterval(() => res.write(": ping\n\n"), 15000);
+  return () => {
+    clearInterval(heartbeat);
+    session.emitter.off("event", onEvent);
+    session.emitter.off("status", onStatus);
+  };
+}
+
+app.post("/api/launch/start", async (req, res) => {
+  try {
+    const { path: repoPath, branch, entry, args = [], confirm } = req.body || {};
+    if (!confirm) {
+      return res.status(400).json({
+        error: "Set confirm: true — launching starts your app with its real environment and side effects.",
+      });
+    }
+    if (!repoPath || !entry) {
+      return res.status(400).json({ error: "path and entry are required." });
+    }
+
+    const info = inspectRepository(repoPath);
+    const root = info.rootPath;
+    const absolute = path.resolve(root, entry);
+    if (!absolute.startsWith(root + path.sep) || !fs.existsSync(absolute)) {
+      return res.status(400).json({ error: `Entry file not found inside the repository: ${entry}` });
+    }
+    if (!NODE_RUN_EXTENSIONS.has(path.extname(entry).toLowerCase())) {
+      return res.status(400).json({
+        error: "Launch mode currently supports JS/TS entry points (Python launch is planned).",
+      });
+    }
+
+    const session = startLaunchSession({ root, entry, args: Array.isArray(args) ? args : [] });
+
+    // Annotate streaming events with symbol ids: calls are resolved through the
+    // index (memoised per file:line), and returns inherit their call's symbol.
+    const symbolByLocation = new Map();
+    const symbolBySeq = new Map();
+    session.mapEvent = (event) => {
+      try {
+        if (event.kind === "call") {
+          const key = `${event.file}:${event.line}:${event.fn}`;
+          if (!symbolByLocation.has(key)) {
+            const [mapped] = mapTraceEvents({ inputPath: root, branch, events: [event] }).events;
+            symbolByLocation.set(key, mapped?.symbolId || null);
+          }
+          const symbolId = symbolByLocation.get(key);
+          if (symbolId) symbolBySeq.set(event.seq, symbolId);
+          if (symbolBySeq.size > 10000) symbolBySeq.clear();
+          return { ...event, symbolId };
+        }
+        if (event.kind === "return" || event.kind === "throw") {
+          return { ...event, symbolId: symbolBySeq.get(event.of) || null };
+        }
+      } catch {
+        // index unavailable — stream the raw event
+      }
+      return event;
+    };
+    return res.json(launchSessionSummary(session));
+  } catch (error) {
+    return handleCodebaseError(res, error);
+  }
+});
+
+app.post("/api/launch/stop", (req, res) => {
+  return res.json({ stopped: stopLaunchSession(req.body?.sessionId) });
+});
+
+app.get("/api/launch/status", (req, res) => {
+  const session = getLaunchSession(String(req.query.sessionId || ""));
+  if (!session) return res.status(404).json({ error: "No such launch session." });
+  return res.json(launchSessionSummary(session));
+});
+
+app.get("/api/launch/events", (req, res) => {
+  const session = getLaunchSession(String(req.query.sessionId || ""));
+  if (!session) return res.status(404).json({ error: "No such launch session." });
+  const cleanup = sseStream(res, session, session.mapEvent || ((event) => event));
+  req.on("close", cleanup);
 });
 
 // ----- Repository chat --------------------------------------------------------

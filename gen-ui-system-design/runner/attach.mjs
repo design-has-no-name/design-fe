@@ -73,6 +73,55 @@ function findParentSymbol(session, callFrames) {
   return null;
 }
 
+// Objects are expanded a couple of levels deep — enough to see a request body or
+// a cart — under a hard budget of round trips so a hot path is never slowed to a
+// crawl. Beyond the budget we fall back to the object's one-level preview.
+const MAX_EXPAND_DEPTH = Number(process.env.FF_ATTACH_DEPTH || 2);
+const MAX_EXPAND_CALLS = Number(process.env.FF_ATTACH_EXPANSIONS || 24);
+
+async function expandRemote(session, remote, depth, budget) {
+  if (!remote) return null;
+  if (remote.type !== "object" || !remote.objectId || remote.subtype === "null") {
+    return renderRemote(remote);
+  }
+  if (depth >= MAX_EXPAND_DEPTH || budget.calls >= MAX_EXPAND_CALLS) {
+    return renderRemote(remote);
+  }
+
+  budget.calls += 1;
+  let properties;
+  try {
+    ({ result: properties } = await session.send("Runtime.getProperties", {
+      objectId: remote.objectId,
+      ownProperties: true,
+      generatePreview: true,
+    }));
+  } catch {
+    return renderRemote(remote);
+  }
+
+  const isArray = remote.subtype === "array";
+  const out = isArray ? [] : {};
+  let count = 0;
+  for (const property of properties || []) {
+    if (property.name === "__proto__" || property.name === "length") continue;
+    if (count >= 24) {
+      if (!isArray) out["…"] = "more";
+      break;
+    }
+    count += 1;
+    if (SECRET_KEY.test(property.name)) {
+      if (isArray) out.push("•••");
+      else out[property.name] = "•••";
+      continue;
+    }
+    const value = await expandRemote(session, property.value, depth + 1, budget);
+    if (isArray) out.push(value);
+    else out[property.name] = value;
+  }
+  return out;
+}
+
 async function captureArgs(session, frame, symbol) {
   const local = frame?.scopeChain?.find((scope) => scope.type === "local");
   if (!local?.object?.objectId) return {};
@@ -82,10 +131,13 @@ async function captureArgs(session, frame, symbol) {
     generatePreview: true,
   });
   const wanted = new Set((symbol.params || []).map((param) => param.name));
+  const budget = { calls: 0 };
   const args = {};
   for (const property of result || []) {
     if (wanted.size && !wanted.has(property.name)) continue;
-    args[property.name] = SECRET_KEY.test(property.name) ? "•••" : renderRemote(property.value);
+    args[property.name] = SECRET_KEY.test(property.name)
+      ? "•••"
+      : await expandRemote(session, property.value, 0, budget);
   }
   return args;
 }

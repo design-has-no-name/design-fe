@@ -33,4 +33,13 @@ export const api = {
   attachStop: (sessionId) => post("/api/attach/stop", { sessionId }),
   attachEventsUrl: (sessionId) =>
     `${codebaseApiBase}/api/attach/events?sessionId=${encodeURIComponent(sessionId)}`,
+
+  launchStart: ({ path, branch, entry, args }) =>
+    post("/api/launch/start", { path, branch, entry, args, confirm: true }),
+  launchStop: (sessionId) => post("/api/launch/stop", { sessionId }),
+  launchEventsUrl: (sessionId) =>
+    `${codebaseApiBase}/api/launch/events?sessionId=${encodeURIComponent(sessionId)}`,
+
+  design: ({ instruction, document, path, branch, ground }) =>
+    post("/api/design", { instruction, document, path, branch, ground }),
 };

@@ -64,29 +64,53 @@ CODEBASE_TRUNK_MAX_HOPS=8      # max top-level nodes per flow
 CODEBASE_FLAT_MAX_SYMBOLS=8    # flows this small skip abstraction
 ```
 
+## Designing with AI
+
+The canvas is not only a viewer. **✎ Design with AI** (bottom of the canvas) opens a
+prompt bar that *creates and edits the diagram itself*:
+
+- *"Design a checkout flow with Stripe and an orders table"* — builds it from nothing.
+- *"Add a Redis cache in front of the cart lookup, and retry the Stripe charge"* —
+  edits what is already there, keeping existing nodes and their ids.
+
+The model returns **operations** (add/update/remove nodes and edges, nest a step
+inside a function's inner flow), never a raw document, and every operation is
+validated server-side before it touches the canvas — unknown ids, dangling edges
+and bogus node types are rejected rather than trusted (`design/agent.js`). Results
+are ordinary canvas nodes: draggable, editable, expandable, exportable. Each apply
+is a single **Undo**. Tick *"use names from the scanned codebase"* to have the
+design borrow real function names from your repo.
+
+Requires `GEMINI_API_KEY`; everything else in the app works without it.
+
 ## Capturing real data
 
-Static analysis shows what *can* happen; two capture modes overlay what *did*:
+Static analysis shows what *can* happen; three capture modes overlay what *did*.
+Whatever the source, captured values land the same way: one new state per node
+holding the real args/returns, plus the executed order as a playable animation —
+and every capture is saved as a **trace** you can replay onto the canvas later.
 
-**Run with tracing (simulator).** Select a function node → the right panel offers an
-args editor (JSON array) → **▶ Run with tracing**. The function executes in a child
-process with the project's real environment (explicit consent, remembered per
-project, hard timeout), probes record every project-level call, and the captured
-values land on the diagram: one new state per node with the actual args/returns,
-and the executed order as a playable animation. JS/TS (ESM, incl. `.ts` imports)
-and Python are supported today; the trace protocol (`runner/protocol.md`) is
-language-neutral — Go (`go build -overlay`) and a generic DAP adapter are planned.
+**Run with tracing** — select a function node, fill the args editor (JSON array),
+**▶ Run with tracing**. The function executes in a child process with the
+project's real environment (explicit consent, remembered per project, hard
+timeout). Works with JS/TS (ESM *and* CJS, `.ts` imports, tsconfig `paths`
+aliases) and Python (auto-detects the project's `.venv`). Even functions a module
+never exports can be invoked.
 
-**Live attach (observer).** Start your app with `node --inspect`, then
-**◉ Attach & record** in the canvas's Live Attach panel. Every function on the
-canvas gets a debugger probe (no code modified); as real traffic flows, nodes
-pulse with hit badges, a live feed shows each call's actual arguments, and
-"Write values to canvas" persists the capture as states. Live mode captures
-arguments (shallow) but not return values yet.
+**Launch & record** — the richest mode. Give it your app's entry file and it starts
+your app *through* the instrumentation, then streams everything: arguments,
+**return values**, durations, and a **group id per request**, so you can write just
+the last request onto the canvas.
 
-In both modes values are depth/size-capped, cycle-safe, and keys matching
-secret patterns (`token`, `apiKey`, `password`, …) are redacted before leaving
-the capture process.
+**Attach to running** — zero setup: start your app with `node --inspect` and attach.
+Every function on the canvas gets a debugger probe (no code modified, no restart);
+nodes pulse with hit badges as real traffic flows. Records arguments (expanded a
+couple of levels deep), but not return values — use launch mode when you need those.
+
+In every mode values are depth/size-capped, cycle-safe, and keys matching secret
+patterns (`token`, `apiKey`, `password`, …) are redacted before leaving the capture
+process. The trace protocol (`runner/protocol.md`) is language-neutral — Go
+(`go build -overlay`) and a generic DAP adapter are the planned next adapters.
 
 ## Chat and the LLM tier
 

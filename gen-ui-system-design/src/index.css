@@ -1918,3 +1918,231 @@ hr {
   0% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.45), var(--shadow-md); }
   100% { box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.18), var(--shadow-md); }
 }
+
+/* ----- Live capture modes, groups, traces ------------------------------------ */
+
+.live-mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.live-mode-switch button {
+  padding: 7px 8px;
+  font-size: 11px;
+}
+
+.live-group {
+  margin-left: 6px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #dc2626;
+}
+
+.trace-list {
+  display: grid;
+  gap: 5px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.trace-row {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+}
+
+.trace-row:hover {
+  border-color: var(--border-strong);
+}
+
+.trace-open {
+  flex: 1;
+  display: grid;
+  gap: 1px;
+  text-align: left;
+  border: none;
+  background: transparent;
+  padding: 7px 9px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.trace-open strong {
+  font-size: 11.5px;
+}
+
+.trace-open small {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.trace-entry {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trace-delete {
+  border: none;
+  background: transparent;
+  color: var(--soft-muted);
+  padding: 0 9px;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.trace-delete:hover {
+  color: var(--text);
+}
+
+/* ----- Design agent ------------------------------------------------------------ */
+
+.design-fab {
+  position: absolute;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  background: var(--button);
+  color: #ffffff;
+  border: 1px solid var(--button);
+  border-radius: 999px;
+  padding: 10px 18px;
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: var(--shadow-md);
+  cursor: pointer;
+}
+
+.design-fab:hover {
+  background: var(--button-hover);
+}
+
+.design-bar {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  width: min(720px, calc(100% - 48px));
+  display: grid;
+  gap: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  padding: 12px 14px;
+}
+
+.design-bar-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.design-bar-head strong {
+  font-size: 12.5px;
+}
+
+.design-bar-head .hint {
+  margin: 0;
+  flex: 1;
+  font-size: 10.5px;
+}
+
+.design-close {
+  border: none;
+  background: transparent;
+  color: var(--soft-muted);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0 2px;
+}
+
+.design-close:hover {
+  color: var(--text);
+}
+
+.design-result {
+  display: grid;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  font-size: 12px;
+  background: var(--button-soft);
+}
+
+.design-result-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.design-result-meta small {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.design-result-meta button {
+  margin-left: auto;
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
+.design-rejected {
+  color: #92600a;
+  cursor: help;
+}
+
+.design-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.design-examples button {
+  padding: 5px 10px;
+  font-size: 11px;
+}
+
+.design-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.design-input-row textarea {
+  flex: 1;
+  resize: none;
+  min-height: 40px;
+  max-height: 120px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.design-input-row textarea:focus {
+  outline: none;
+  border-color: var(--text);
+}
+
+.design-ground {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.design-ground input {
+  width: auto;
+  margin: 0;
+}

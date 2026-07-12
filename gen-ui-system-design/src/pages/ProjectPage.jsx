@@ -59,17 +59,27 @@ export default function ProjectPage() {
   }, [activeTabId, projectId]);
 
   // Flush pending saves when the page unmounts.
-  useEffect(() => {
-    const timers = saveTimers.current;
-    return () => {
-      for (const timer of Object.values(timers)) {
-        if (timer?.timeout) {
-          clearTimeout(timer.timeout);
-          timer.flush?.();
-        }
+  // Writes are debounced, so a reload or a closed tab can arrive while an edit
+  // is still pending. Flush on unmount AND on pagehide, or the last edits (a
+  // fresh scan, a captured run) would silently never be saved.
+  const flushSaves = useCallback(() => {
+    for (const timer of Object.values(saveTimers.current)) {
+      if (timer?.timeout) {
+        clearTimeout(timer.timeout);
+        timer.flush?.();
       }
-    };
+    }
   }, []);
+
+  useEffect(() => {
+    window.addEventListener("pagehide", flushSaves);
+    window.addEventListener("beforeunload", flushSaves);
+    return () => {
+      window.removeEventListener("pagehide", flushSaves);
+      window.removeEventListener("beforeunload", flushSaves);
+      flushSaves();
+    };
+  }, [flushSaves]);
 
   const scheduleSave = useCallback((tabId, document) => {
     const existing = saveTimers.current[tabId];
@@ -209,6 +219,7 @@ export default function ProjectPage() {
             defaultScanPath={project.repo_path || ""}
             onRepoDetected={handleRepoDetected}
             exportName={`${project.name} · ${activeTab.title}`}
+            projectId={projectId}
           />
         )}
         {activeTab?.kind === "chat" && (

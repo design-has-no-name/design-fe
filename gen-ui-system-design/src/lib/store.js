@@ -31,6 +31,7 @@ function readLocal() {
     projects: [],
     tabs: [],
     messages: [],
+    traces: [],
   };
 }
 
@@ -136,6 +137,40 @@ const localStore = {
     writeLocal(db);
     return message;
   },
+
+  async listTraces(projectId) {
+    return (readLocal().traces || [])
+      .filter((trace) => trace.project_id === projectId)
+      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+      .map(({ events, ...summary }) => ({ ...summary, eventCount: events?.length || 0 }));
+  },
+  async getTrace(id) {
+    return (readLocal().traces || []).find((trace) => trace.id === id) || null;
+  },
+  async createTrace({ project_id, source, label, status = "ok", entry = "", events = [], meta = {} }) {
+    const db = readLocal();
+    if (!db.traces) db.traces = [];
+    const trace = {
+      id: uuid(), project_id, source, label, status, entry,
+      events, meta, created_at: now(),
+    };
+    db.traces.push(trace);
+    // Keep localStorage bounded: newest 40 traces per project.
+    const forProject = db.traces
+      .filter((item) => item.project_id === project_id)
+      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+    if (forProject.length > 40) {
+      const keep = new Set(forProject.slice(0, 40).map((item) => item.id));
+      db.traces = db.traces.filter((item) => item.project_id !== project_id || keep.has(item.id));
+    }
+    writeLocal(db);
+    return trace;
+  },
+  async deleteTrace(id) {
+    const db = readLocal();
+    db.traces = (db.traces || []).filter((trace) => trace.id !== id);
+    writeLocal(db);
+  },
 };
 
 // ----- supabase backend --------------------------------------------------------
@@ -191,6 +226,36 @@ function makeSupabaseStore(client) {
     },
     async appendMessage({ tab_id, role, content, diagrams = [] }) {
       return run(client.from("messages").insert({ tab_id, role, content, diagrams }).select().single());
+    },
+
+    async listTraces(projectId) {
+      const rows = await run(
+        client
+          .from("traces")
+          .select("id, project_id, source, label, status, entry, meta, created_at")
+          .eq("project_id", projectId)
+          .order("created_at", { ascending: false })
+          .limit(60)
+      );
+      return rows.map((row) => ({ ...row, eventCount: row.meta?.eventCount ?? 0 }));
+    },
+    async getTrace(id) {
+      return run(client.from("traces").select("*").eq("id", id).maybeSingle());
+    },
+    async createTrace({ project_id, source, label, status = "ok", entry = "", events = [], meta = {} }) {
+      return run(
+        client
+          .from("traces")
+          .insert({
+            project_id, source, label, status, entry, events,
+            meta: { ...meta, eventCount: events.length },
+          })
+          .select()
+          .single()
+      );
+    },
+    async deleteTrace(id) {
+      await run(client.from("traces").delete().eq("id", id).select());
     },
   };
 }
@@ -250,4 +315,8 @@ export const store = {
   deleteTab: proxyMethod("deleteTab"),
   listMessages: proxyMethod("listMessages"),
   appendMessage: proxyMethod("appendMessage"),
+  listTraces: proxyMethod("listTraces"),
+  getTrace: proxyMethod("getTrace"),
+  createTrace: proxyMethod("createTrace"),
+  deleteTrace: proxyMethod("deleteTrace"),
 };

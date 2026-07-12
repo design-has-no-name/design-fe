@@ -15,6 +15,7 @@
 
 create extension if not exists pgcrypto;
 
+drop table if exists public.traces cascade;
 drop table if exists public.messages cascade;
 drop table if exists public.tabs cascade;
 drop table if exists public.projects cascade;
@@ -55,9 +56,25 @@ create table public.messages (
   created_at timestamptz not null default now()
 );
 
+-- Captured executions (a triggered run, a live-attach capture, or a
+-- harness-launched recording). `events` is the raw protocol stream
+-- (runner/protocol.md), so a trace can be re-applied to any canvas later.
+create table public.traces (
+  id uuid primary key default gen_random_uuid(),
+  project_id uuid not null references public.projects (id) on delete cascade,
+  source text not null check (source in ('run', 'attach', 'launch')),
+  label text not null default 'trace',
+  status text not null default 'ok', -- ok | failed | timeout
+  entry text not null default '',    -- "placeOrder(src/orders.ts)" or the target description
+  events jsonb not null default '[]'::jsonb,
+  meta jsonb not null default '{}'::jsonb, -- stdout/stderr snippets, result, counts
+  created_at timestamptz not null default now()
+);
+
 create index projects_workspace_idx on public.projects (workspace_id);
 create index tabs_project_idx on public.tabs (project_id, position);
 create index messages_tab_idx on public.messages (tab_id, created_at);
+create index traces_project_idx on public.traces (project_id, created_at desc);
 
 -- This is a single-user local tool talking through the anon key: enable RLS
 -- with permissive policies. Tighten these if the project ever becomes shared.
@@ -65,8 +82,10 @@ alter table public.workspaces enable row level security;
 alter table public.projects enable row level security;
 alter table public.tabs enable row level security;
 alter table public.messages enable row level security;
+alter table public.traces enable row level security;
 
 create policy "workspaces all" on public.workspaces for all using (true) with check (true);
 create policy "projects all" on public.projects for all using (true) with check (true);
 create policy "tabs all" on public.tabs for all using (true) with check (true);
 create policy "messages all" on public.messages for all using (true) with check (true);
+create policy "traces all" on public.traces for all using (true) with check (true);
